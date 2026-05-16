@@ -301,7 +301,7 @@ class ExtruderStepper:
             num_str = extruder_name[8:]
             return int(num_str) if num_str.isdigit() else 0
         else:
-            raise ValueError("Invalid extruder name")
+            logging.warning(f"Extruder index not found for {extruder_name}")
     def get_status(self, eventtime):
         return {'pressure_advance': self.pressure_advance,
                 'smooth_time': self.pressure_advance_smooth_time,
