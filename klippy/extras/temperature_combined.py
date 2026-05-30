@@ -116,6 +116,9 @@ class PrinterSensorCombined:
         # set next update time
         return measured_time + REPORT_TIME
 
+    def set_read_tolerance(self, read_time_tol, min_update_ratio):
+        pass
+
 
 def mean(values):
     if not values:
