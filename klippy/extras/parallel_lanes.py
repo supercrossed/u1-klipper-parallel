@@ -139,13 +139,19 @@ class LeaseMotor(object):
                                          if self.lease.active else 0.)
 
 class U1FeederMotor(object):
-    """Snapmaker U1 built-in DC feeder channel (experimental).
+    """Snapmaker U1 built-in feeder channel (experimental).
 
-    The U1 feeders are DC motors (with tachometers) that already schedule
-    their PWM without a toolhead flush.  Distance is time based
-    (mm_per_second), seeks stop on a sensor.
+    Each U1 feed module has ONE DC motor and a swing gear: direction A
+    drives channel 1, direction B drives channel 2.  So a native feeder can
+    only push filament forward, and the two channels of a module can not
+    move at the same time.  After feeding, the gear is put back in neutral
+    so the head extruder can pull the filament freely.  Retracting a native
+    lane is done by the head extruder (idle_unload_distance must clear the
+    merge), so place the Y-merge close to the toolhead inlet.
     """
     kind = 'u1_feeder'
+    can_retract = False
+    module_locks = {}
     def __init__(self, lane, feed_obj_name, channel, mm_per_second, power):
         self.lane = lane
         self.printer = lane.printer
@@ -158,31 +164,33 @@ class U1FeederMotor(object):
         self.running = False
         self.stop_requested = False
         self.pos = 0.
-    def _motor(self):
+    def _feed(self):
         if self.feed is None:
             self.feed = self.printer.lookup_object(self.feed_obj_name)
-        motors = getattr(self.feed, '_motor', None) or getattr(
-            self.feed, 'motor', None)
-        if isinstance(motors, (list, tuple)):
-            return motors[self.channel]
-        if isinstance(motors, dict):
-            return motors[self.channel]
-        raise LaneError("%s: unable to access feeder motor" % (
-            self.lane.name,))
+        return self.feed
     def acquire(self):
         return True
     def release(self):
         return True
-    def _run(self, direction, duration, sensor=None, trigger=True):
+    def _lock(self):
+        key = self.feed_obj_name
+        while self.module_locks.get(key):
+            self.reactor.pause(self.reactor.monotonic() + 0.05)
+        self.module_locks[key] = True
+    def _unlock(self):
+        self.module_locks[self.feed_obj_name] = False
+    def _run(self, duration, sensor=None, trigger=True):
         # Runs inside a lane operation greenlet (may pause)
-        motor = self._motor()
-        dir_a, dir_b = 1, 2   # FEED_MOTOR_DIR_A / FEED_MOTOR_DIR_B
+        feed = self._feed()
+        motor = feed.motor
+        direction = 1 if self.channel == 0 else 2  # DIR_A ch1, DIR_B ch2
+        self._lock()
         self.running = True
         self.stop_requested = False
-        start = self.reactor.monotonic()
         triggered = False
+        start = self.reactor.monotonic()
         try:
-            motor.run(dir_a if direction > 0 else dir_b, self.power)
+            motor.run(direction, self.power)
             while True:
                 now = self.reactor.monotonic()
                 if sensor is not None and sensor.get_state() == trigger:
@@ -193,24 +201,32 @@ class U1FeederMotor(object):
                 self.reactor.pause(now + 0.010)
         finally:
             motor.run(0, 0)
+            elapsed = self.reactor.monotonic() - start
+            self.pos += elapsed * self.mm_per_second
+            try:
+                feed._hang_neutral(self.channel)
+            except Exception:
+                logging.exception("parallel_lanes: feeder neutral failed")
             self.running = False
-        elapsed = self.reactor.monotonic() - start
-        self.pos += direction * elapsed * self.mm_per_second
+            self._unlock()
         return triggered
     def move(self, distance, speed, accel):
-        d = 1 if distance > 0 else -1
-        self._run(d, abs(distance) / self.mm_per_second)
+        if distance <= 0.:
+            logging.info("parallel_lanes: %s native feeder can not retract"
+                         " (%.1fmm ignored)", self.lane.name, distance)
+            return _DoneRequest('ok')
+        self._run(distance / self.mm_per_second)
         return _DoneRequest('ok')
     def seek(self, distance, sensor, trigger, offset, speed, seek_speed,
              window, accel):
-        d = 1 if distance > 0 else -1
+        if distance <= 0.:
+            return _DoneRequest('not_triggered')
         if sensor is not None and sensor.get_state() == trigger:
             hit = True
         else:
-            hit = self._run(d, abs(distance) / self.mm_per_second, sensor,
-                            trigger)
-        if hit and offset:
-            self._run(d, abs(offset) / self.mm_per_second)
+            hit = self._run(distance / self.mm_per_second, sensor, trigger)
+        if hit and offset > 0.:
+            self._run(offset / self.mm_per_second)
         return _DoneRequest('triggered' if hit else 'not_triggered')
     def stop(self):
         self.stop_requested = True
@@ -393,6 +409,7 @@ class ParallelLane(object):
         self.name = config.get_name().split(None, 1)[1]
         self.head_name = config.get('head')
         self.tools = [int(t) for t in config.getlist('tools', ())]
+        self.config_tools = list(self.tools)
         self.driver = config.getchoice('driver', {
             'stepper': 'stepper', 'lease': 'lease', 'afc': 'afc',
             'happy_hare': 'happy_hare', 'coprocessor': 'coprocessor',
@@ -797,6 +814,12 @@ class ParallelLanes(object):
             lane.motor.release()
     def _proc_park(self, op, lane, from_loaded=False):
         """staged/loaded -> parked (retract back to the rest position)"""
+        if not getattr(lane.motor, 'can_retract', True):
+            # Native U1 feeder: the head extruder retract already pulled the
+            # filament clear of the merge; the feeder holds it there
+            lane.staged_travel = 0.
+            lane.set_state(LANE_STAGED if from_loaded else lane.state)
+            return lane.state
         lane.motor.acquire()
         try:
             lane.set_state(LANE_BUSY)
@@ -1130,6 +1153,8 @@ class ParallelLanes(object):
              "Park every staged lane"),
             ('PARALLEL_STATUS', self.cmd_PARALLEL_STATUS,
              "Report lanes, heads and tool mapping"),
+            ('PARALLEL_MAP', self.cmd_PARALLEL_MAP,
+             "Map a slicer tool to a lane (runtime, not saved)"),
         ]
         for name, func, desc in cmds:
             self.gcode.register_command(name, func, desc=desc)
@@ -1220,6 +1245,25 @@ class ParallelLanes(object):
         if gcmd.get_int('WAIT', 1) and self.can_pause:
             for op in ops:
                 op.wait(self.wait_timeout)
+    def cmd_PARALLEL_MAP(self, gcmd):
+        if gcmd.get('RESET', None) is not None:
+            self.tool_map = {}
+            for lane in self.lanes.values():
+                lane.tools = list(lane.config_tools)
+                for t in lane.tools:
+                    self.tool_map[t] = lane
+            gcmd.respond_info("parallel: tool map reset to config")
+            return
+        tool = gcmd.get_int('T', minval=0)
+        lane = self.lookup_lane(gcmd.get('LANE'))
+        old = self.tool_map.get(tool)
+        if old is not None and tool in old.tools:
+            old.tools.remove(tool)
+        self.tool_map[tool] = lane
+        if tool not in lane.tools:
+            lane.tools.append(tool)
+        gcmd.respond_info("parallel: T%d -> lane %s (head %s)"
+                          % (tool, lane.name, lane.head_name))
     def cmd_PARALLEL_STATUS(self, gcmd):
         eventtime = self.reactor.monotonic()
         lines = ["parallel lanes (current tool %s, fast changes %d, inline %d)"
