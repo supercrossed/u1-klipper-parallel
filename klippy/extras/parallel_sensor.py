@@ -219,6 +219,9 @@ def lookup_sensor(config, ref):
     elif ref.startswith('attr:'):
         obj_name, attr = _split_attr(config, ref[5:])
         s = AttrSensor(printer, ref, obj_name, attr, invert)
+    elif ref.startswith('copro:'):
+        from . import lane_coprocessor
+        s = lane_coprocessor.lookup_copro_sensor(config, ref[6:].strip())
     else:
         s = printer.load_object(config, 'parallel_sensor %s' % (ref,))
     _inline_cache[key] = s
