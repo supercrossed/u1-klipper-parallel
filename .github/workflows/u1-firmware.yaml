@@ -1,0 +1,93 @@
+# Build a flashable Snapmaker U1 firmware image:
+#   paxx12 SnapmakerU1-Extended-Firmware + Klipper Parallel mod
+name: U1 firmware (extended + Klipper Parallel)
+
+on:
+  workflow_dispatch:
+    inputs:
+      extended_ref:
+        description: "SnapmakerU1-Extended-Firmware ref (branch/tag/sha)"
+        default: "9ebad4a"
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    steps:
+    - name: Checkout Klipper Parallel
+      uses: actions/checkout@v4
+      with:
+        path: parallel
+        fetch-depth: 0
+
+    - name: Checkout Extended Firmware
+      uses: actions/checkout@v4
+      with:
+        repository: paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
+        ref: ${{ github.event.inputs.extended_ref || '9ebad4a' }}
+        path: ext
+        fetch-depth: 0
+        submodules: recursive
+
+    - name: Generate the Klipper Parallel mod
+      run: parallel/scripts/u1/build_extended_mod.sh ext supercrossed
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v3
+
+    - name: Build dev image
+      uses: docker/build-push-action@v6
+      with:
+        context: ext/.github/dev
+        load: true
+        tags: snapmaker-u1-dev:latest
+        cache-from: type=gha
+        cache-to: type=gha,mode=max
+
+    - name: Firmware version
+      working-directory: ext
+      run: |
+        cat vars.mk >> "$GITHUB_ENV"
+        echo "PARALLEL_VERSION=$(git -C ../parallel describe --always --tags)" >> "$GITHUB_ENV"
+
+    - name: Restore stock firmware cache
+      uses: actions/cache@v4
+      with:
+        path: ext/firmware/
+        key: u1-stock-${{ env.FIRMWARE_VERSION }}
+
+    - name: Download stock firmware
+      working-directory: ext
+      run: ./dev.sh make firmware
+
+    - name: Build extended + Klipper Parallel image
+      working-directory: ext
+      env:
+        GIT_VERSION: parallel-${{ env.PARALLEL_VERSION }}
+      run: |
+        ./dev.sh make build PROFILE=extended-supercrossed \
+          OUTPUT_FILE=../U1_extended-parallel_${{ env.FIRMWARE_VERSION }}_${{ env.PARALLEL_VERSION }}_upgrade.bin
+
+    - name: Checksums
+      run: sha256sum U1_*_upgrade.bin | tee SHA256SUMS.txt
+
+    - name: Upload artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: U1-extended-parallel-firmware
+        path: |
+          U1_*_upgrade.bin
+          SHA256SUMS.txt
+
+    - name: Release (tags only)
+      if: startsWith(github.ref, 'refs/tags/v')
+      uses: ncipollo/release-action@v1
+      with:
+        artifacts: "U1_*_upgrade.bin,SHA256SUMS.txt"
+        bodyFile: parallel/docs/Parallel_Release_Notes.md
+        allowUpdates: true
+        prerelease: true

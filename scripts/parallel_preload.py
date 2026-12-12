@@ -355,11 +355,16 @@ def plan_spread(scan_res, args, before, after):
         before.setdefault(used[0], []).insert(0, (
             "BG_STEPPER STEPPER=%s GCODE_AXIS=%s LIMIT_VELOCITY=%.1f"
             " LIMIT_ACCEL=%.0f\nG92 %s0" % (stepper, axis, vlim, alim, axis)))
-        after.setdefault(used[-1], []).append(
-            "BG_STEPPER STEPPER=%s GCODE_AXIS=\nPARALLEL_LANE_SET LANE=%s"
-            " STATE=staged ; spread %.1fmm%s"
-            % (stepper, lane, pos, "" if remaining <= 0.01 else
-               " (%.1fmm short - window too short)" % remaining))
+        tail = "BG_STEPPER STEPPER=%s GCODE_AXIS=" % (stepper,)
+        if remaining > 0.01:
+            # Window too short - move the rest as a background move (queued
+            # behind the axis release barrier on the same stepper)
+            tail += ("\nBG_STEPPER STEPPER=%s DISTANCE=%.3f SPEED=%.1f"
+                     " ; %.1fmm not covered by the spread"
+                     % (stepper, remaining, vlim, remaining))
+        tail += ("\nPARALLEL_LANE_SET LANE=%s STATE=staged ; spread %.1fmm"
+                 % (lane, pos))
+        after.setdefault(used[-1], []).append(tail)
     return spread
 
 def write_output(src, dst, before, after, replace, spread, report, args):
