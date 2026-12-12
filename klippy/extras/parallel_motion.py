@@ -815,6 +815,9 @@ class PrinterParallelMotion(object):
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         gcode = self.printer.lookup_object('gcode')
+        gcode.register_command("BG_EXTRUDER_MOVE",
+                               self.cmd_BG_EXTRUDER_MOVE,
+                               desc=self.cmd_BG_EXTRUDER_MOVE_help)
         gcode.register_command("PARALLEL_MOTION_STATUS",
                                self.cmd_PARALLEL_MOTION_STATUS,
                                desc=self.cmd_PARALLEL_MOTION_STATUS_help)
@@ -881,7 +884,52 @@ class PrinterParallelMotion(object):
         logging.info("parallel_motion: releasing %s before activation",
                      lease.name)
         self.printer.send_event("parallel_motion:pre_activate", extruder)
-        lease.release(wait=True, stop=True)
+        # Let a running background move finish (it is short - a retract or
+        # grip), then hand the stepper back before the toolhead uses it
+        lease.release(wait=True, stop=False)
+    # Stall free move of a parked (inactive) extruder
+    cmd_BG_EXTRUDER_MOVE_help = ("Move a parked extruder without stalling the"
+                                 " print: BG_EXTRUDER_MOVE EXTRUDER=<name>"
+                                 " DISTANCE=<mm> [SPEED=5] [ACCEL=500]"
+                                 " [ALLOW_COLD=0] [WAIT=0]")
+    def cmd_BG_EXTRUDER_MOVE(self, gcmd):
+        name = gcmd.get('EXTRUDER')
+        extruder = self.printer.lookup_object(name, None)
+        if extruder is None or not hasattr(extruder, 'get_heater'):
+            raise gcmd.error("Unknown extruder '%s'" % (name,))
+        toolhead = self.printer.lookup_object('toolhead')
+        if toolhead.get_extruder() is extruder:
+            raise gcmd.error("%s is the active extruder - use G1 E" % (name,))
+        heater = extruder.get_heater()
+        if not gcmd.get_int('ALLOW_COLD', 0) and \
+           not getattr(heater, 'can_extrude', True):
+            raise gcmd.error("%s is below min_extrude_temp (ALLOW_COLD=1 to"
+                             " override, eg after a filament cut)" % (name,))
+        dist = gcmd.get_float('DISTANCE')
+        speed = gcmd.get_float('SPEED', 5., above=0.)
+        accel = gcmd.get_float('ACCEL', 500., above=0.)
+        lease = self.get_lease(name)
+        mover = lease.acquire()
+        req = MotionRequest('move', target=dist, relative=True, speed=speed,
+                            accel=accel, label='bg_extruder')
+        mover.submit(req)
+        self._auto_release(lease)
+        if gcmd.get_int('WAIT', 0):
+            req.wait(self.reactor, can_pause=mover.can_pause)
+    def _auto_release(self, lease):
+        # Release the lease once every step of its motion was generated
+        def check(eventtime):
+            if not lease.active:
+                return self.reactor.NEVER
+            m = lease.mover
+            if m.all_steps_generated():
+                lease.release(wait=False)
+                return self.reactor.NEVER
+            if not m.is_busy():
+                self.backend.note_activity(m.end_time
+                                           + self.backend.kin_flush_delay())
+            return eventtime + DONE_CHECK_TIME
+        timer = self.reactor.register_timer(check, self.reactor.NOW)
     cmd_PARALLEL_MOTION_STATUS_help = "Report background motion state"
     def cmd_PARALLEL_MOTION_STATUS(self, gcmd):
         eventtime = self.reactor.monotonic()
