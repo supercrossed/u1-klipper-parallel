@@ -1,0 +1,22 @@
+{
+    "python.analysis.extraPaths": ["${workspaceFolder}/klippy"],
+    "python.analysis.typeCheckingMode": "off",
+    "editor.rulers": [80],
+    "files.trimTrailingWhitespace": true,
+    "files.insertFinalNewline": true,
+    "files.associations": {
+        "*.cfg": "ini",
+        "*.gcode": "plaintext"
+    },
+    "files.exclude": {
+        "**/__pycache__": true,
+        "**/*.pyc": true,
+        "out": true,
+        "klippy/chelper/*.so": true,
+        "firmware/lane_coprocessor/.pio": true
+    },
+    "search.exclude": {
+        "lib/**": true,
+        "src/**": false
+    }
+}
