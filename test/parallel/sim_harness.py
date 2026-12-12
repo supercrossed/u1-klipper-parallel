@@ -1,0 +1,474 @@
+# Simulation harness for the parallel lane manager
+#
+# Runs the REAL klippy reactor, the REAL parallel_motion engine (planner,
+# chunked commit, sensor re-targeting, leases) and the REAL parallel_lanes
+# manager against a simulated printer:
+#   * print time == reactor monotonic time
+#   * a timer emulates the step generation hook (step gen lead ~0.3s)
+#   * a filament path model moves each lane's filament tip with its motor
+#     and toggles gate / staged / toolhead sensors when tips cross them
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import os, sys, logging, collections
+HERE = os.path.dirname(os.path.abspath(__file__))
+KLIPPY = os.path.join(HERE, '..', '..', 'klippy')
+sys.path.insert(0, os.path.abspath(KLIPPY))
+import reactor as klippy_reactor
+import jinja2
+from extras import parallel_motion, parallel_sensor, parallel_lanes
+
+class CommandError(Exception):
+    pass
+
+class ConfigError(Exception):
+    pass
+
+######################################################################
+# Fake config
+######################################################################
+
+_sentinel = object()
+
+class FakeConfig(object):
+    def __init__(self, printer, name, opts):
+        self.printer = printer
+        self.name = name
+        self.opts = dict(opts)
+        self.error = ConfigError
+    def get_printer(self):
+        return self.printer
+    def get_name(self):
+        return self.name
+    def _get(self, option, default, conv):
+        if option in self.opts:
+            return conv(self.opts[option])
+        if default is _sentinel:
+            raise ConfigError("Option '%s' in section '%s' must be specified"
+                              % (option, self.name))
+        return default
+    def get(self, option, default=_sentinel, **kw):
+        return self._get(option, default, str)
+    def getint(self, option, default=_sentinel, minval=None, maxval=None,
+               **kw):
+        return self._get(option, default, int)
+    def getfloat(self, option, default=_sentinel, minval=None, maxval=None,
+                 above=None, below=None, **kw):
+        return self._get(option, default, float)
+    def getboolean(self, option, default=_sentinel, **kw):
+        return self._get(option, default,
+                         lambda v: str(v).lower() in ('1', 'true', 'yes'))
+    def getlist(self, option, default=_sentinel, sep=',', **kw):
+        def conv(v):
+            return [x.strip() for x in str(v).split(sep) if x.strip()]
+        return self._get(option, default, conv)
+    def getchoice(self, option, choices, default=_sentinel, **kw):
+        v = self._get(option, default, str)
+        if v not in choices:
+            raise ConfigError("bad choice %s" % (v,))
+        return choices[v]
+
+######################################################################
+# Fake Klipper objects
+######################################################################
+
+class Template(object):
+    def __init__(self, text):
+        self.t = jinja2.Template(text)
+    def render(self, ctx):
+        return self.t.render(**ctx)
+
+class FakeGcodeMacro(object):
+    def load_template(self, config, option, default=None):
+        return Template(config.get(option, default or ''))
+
+class FakeGcode(object):
+    def __init__(self, printer):
+        self.printer = printer
+        self.commands = {}
+        self.responses = []
+        self.scripts = []
+    def register_command(self, name, func, desc=None, **kw):
+        if func is None:
+            return self.commands.pop(name, None)
+        self.commands[name] = func
+    def register_mux_command(self, *args, **kw):
+        pass
+    def respond_info(self, msg, log=True):
+        self.responses.append(msg)
+        logging.info("RESPOND: %s", msg)
+    def run_script_from_command(self, script):
+        self.scripts.append(script)
+        for line in script.strip().splitlines():
+            self.printer.run_line(line.strip())
+    run_script = run_script_from_command
+
+class FakeMcu(object):
+    def __init__(self, reactor):
+        self.reactor = reactor
+    def is_fileoutput(self):
+        return False
+    def estimated_print_time(self, eventtime):
+        return eventtime
+
+class FakeHeater(object):
+    def __init__(self, reactor):
+        self.reactor = reactor
+        self.target = 0.
+        self.temp = 25.
+        self.can_extrude = True
+        self.last = reactor.monotonic()
+    def set_temp(self, t):
+        self.target = t
+    def get_temp(self, eventtime):
+        # Heat at 50C/s (fast sim)
+        dt = eventtime - self.last
+        self.last = eventtime
+        if self.temp < self.target:
+            self.temp = min(self.target, self.temp + 50. * dt)
+        elif self.temp > self.target:
+            self.temp = max(self.target, self.temp - 50. * dt)
+        return self.temp, self.target
+
+class FakeHeaters(object):
+    def set_temperature(self, heater, temp, wait=False):
+        heater.set_temp(temp)
+
+class FakeStepper(object):
+    """Minimal MCU_stepper stand-in for leases."""
+    def __init__(self, name):
+        self.name = name
+        self.sk = 'owner_sk'
+        self.tq = 'owner_tq'
+        self.pos = 0.
+    def get_name(self):
+        return self.name
+    def set_stepper_kinematics(self, sk):
+        old, self.sk = self.sk, sk
+        return old
+    def set_trapq(self, tq):
+        old, self.tq = self.tq, tq
+        return old
+    def set_position(self, coord):
+        self.pos = coord[0]
+    def get_commanded_position(self):
+        # While leased, the commanded position is the lease mover position
+        return self.lease_mover.end_pos if getattr(self, 'lease_mover',
+                                                   None) else self.pos
+    def generate_steps(self, t):
+        pass
+
+class FakeExtruderStepper(object):
+    def __init__(self, stepper):
+        self.stepper = stepper
+
+class FakeExtruder(object):
+    def __init__(self, reactor, name):
+        self.name = name
+        self.heater = FakeHeater(reactor)
+        self.extruder_stepper = FakeExtruderStepper(FakeStepper(name))
+        self.last_position = 0.
+    def get_heater(self):
+        return self.heater
+    def get_name(self):
+        return self.name
+
+class FakeLookahead(object):
+    def __init__(self):
+        self.queue = []
+    def get_last(self):
+        return self.queue[-1] if self.queue else None
+
+class FakeToolhead(object):
+    def __init__(self, printer):
+        self.printer = printer
+        self.extruder = None
+        self.lookahead = FakeLookahead()
+        self.print_time = 0.
+    def get_extruder(self):
+        return self.extruder
+    def set_extruder(self, extruder, pos):
+        self.extruder = extruder
+
+class SimBackend(object):
+    """Replacement for parallel_motion.MotionBackend."""
+    def __init__(self, printer):
+        self.printer = printer
+        self.reactor = printer.reactor
+        self.mcu = printer.mcu
+        self.is_mainline = True
+        self.chunk_time = 0.25
+        self.cartesian_new_api = True
+        self.hooks = []
+        self.last_sg = 0.
+        self.appended = collections.defaultdict(list)
+        self.lead = 0.3
+        self.timer = self.reactor.register_timer(self._sg_timer,
+                                                 self.reactor.NOW)
+    @property
+    def toolhead(self):
+        return self.printer.lookup_object('toolhead')
+    def allocate_trapq(self):
+        return object()
+    def trapq_append(self, tq, t, accel_t, cruise_t, decel_t, *a):
+        self.appended[id(tq)].append((t, accel_t))
+        if t < self.last_sg - 1e-6:
+            raise AssertionError("append in the past %.4f < %.4f"
+                                 % (t, self.last_sg))
+    def finalize_trapq(self, tq, t):
+        pass
+    def alloc_cartesian_sk(self):
+        return 'lease_sk'
+    def kin_flush_delay(self):
+        return 0.001
+    def last_step_gen_time(self):
+        return self.last_sg
+    def est_print_time(self, eventtime=None):
+        if eventtime is None:
+            eventtime = self.reactor.monotonic()
+        return eventtime
+    def safe_start_time(self):
+        return max(self.est_print_time() + 0.15, self.last_sg + 0.051)
+    def note_activity(self, t):
+        pass
+    def register_hook(self, cb):
+        self.hooks.append(cb)
+    def _sg_timer(self, eventtime):
+        sg = eventtime + self.lead
+        for cb in self.hooks:
+            cb(sg)
+        self.last_sg = max(self.last_sg, sg)
+        return eventtime + 0.05
+
+class FakePrinter(object):
+    command_error = CommandError
+    config_error = ConfigError
+    def __init__(self):
+        self.reactor = klippy_reactor.Reactor()
+        self.objects = {}
+        self.handlers = collections.defaultdict(list)
+        self.mcu = FakeMcu(self.reactor)
+        self.objects['mcu'] = self.mcu
+        self.gcode = FakeGcode(self)
+        self.objects['gcode'] = self.gcode
+        self.objects['gcode_macro'] = FakeGcodeMacro()
+        self.objects['heaters'] = FakeHeaters()
+        self.objects['toolhead'] = FakeToolhead(self)
+        self.sections = {}
+    def get_reactor(self):
+        return self.reactor
+    def lookup_object(self, name, default=_sentinel):
+        if name in self.objects:
+            return self.objects[name]
+        if default is _sentinel:
+            raise ConfigError("Unknown object %s" % (name,))
+        return default
+    def lookup_objects(self, module=None):
+        return list(self.objects.items())
+    def load_object(self, config, name, default=_sentinel):
+        if name in self.objects:
+            return self.objects[name]
+        if name == 'parallel_motion':
+            pm = parallel_motion.PrinterParallelMotion.__new__(
+                parallel_motion.PrinterParallelMotion)
+            pm.printer = self
+            pm.reactor = self.reactor
+            pm.backend = SimBackend(self)
+            pm.movers = []
+            pm.leases = {}
+            pm.lease_by_stepper = {}
+            pm._orig_set_extruder = None
+            pm.backend.register_hook(pm._step_gen_hook)
+            self.objects[name] = pm
+            return pm
+        if name == 'parallel_lanes':
+            obj = parallel_lanes.ParallelLanes(FakeConfig(
+                self, name, self.sections.get(name, {})))
+            self.objects[name] = obj
+            return obj
+        if name.startswith('parallel_sensor '):
+            return self.objects[name]
+        if default is not _sentinel:
+            return default
+        raise ConfigError("cannot load %s" % (name,))
+    def register_event_handler(self, event, cb):
+        self.handlers[event].append(cb)
+    def send_event(self, event, *args):
+        return [cb(*args) for cb in self.handlers.get(event, [])]
+    def run_line(self, line):
+        parts = line.split()
+        cmd = parts[0].upper()
+        if cmd == 'ACTIVATE_EXTRUDER':
+            params = dict(p.split('=', 1) for p in parts[1:])
+            ext = self.objects[params['EXTRUDER']]
+            th = self.objects['toolhead']
+            pm = self.objects.get('parallel_motion')
+            if pm is not None:
+                pm._before_activate(ext)
+            th.set_extruder(ext, ext.last_position)
+            self.activations.append(ext.name)
+        else:
+            self.other_lines.append(line)
+
+######################################################################
+# Filament path model
+######################################################################
+
+class SimSensor(parallel_sensor.ParallelSensorBase):
+    pass
+
+class SimBGS(object):
+    """Minimal background_stepper stand-in (same API as BackgroundStepper)."""
+    def __init__(self, pm, name, velocity=60., accel=600.):
+        self.name = name
+        self.mover = parallel_motion.BackgroundMotion(pm, name)
+        self.velocity = velocity
+        self.accel = accel
+        self.synced = None
+    def get_mover(self):
+        return self.mover
+    def move(self, distance, speed=None, accel=None, at_lookahead=False,
+             delay=0., label=None):
+        req = parallel_motion.MotionRequest(
+            'move', target=distance, relative=True,
+            speed=speed or self.velocity, accel=accel or self.accel)
+        return self.mover.submit(req)
+    def seek(self, distance, sensor, trigger_state=True, offset=0.,
+             speed=None, seek_speed=None, window=None, accel=None, **kw):
+        req = parallel_motion.MotionRequest(
+            'seek', target=distance, relative=True,
+            speed=speed or self.velocity, accel=accel or self.accel,
+            seek_speed=seek_speed or 10., seek_window=window or 0.,
+            sensor=sensor, trigger_state=trigger_state,
+            trigger_offset=offset)
+        return self.mover.submit(req)
+    def stop(self):
+        self.mover.stop()
+    def sync_to_extruder(self, name):
+        self.synced = name
+
+class FilamentPath(object):
+    """Lane tip position = tip0 + motor displacement (+ extruder grip).
+
+    Positions are measured from the lane gate along the path to the head:
+      gate sensor:     tip > -50 (filament present at the gate)
+      staged sensor:   tip >= staged_pos
+      toolhead sensor: tip >= toolhead_pos (shared by the head's lanes)
+    """
+    def __init__(self, printer, staged_pos=500., toolhead_pos=600.):
+        self.printer = printer
+        self.reactor = printer.reactor
+        self.lanes = {}
+        self.staged_pos = staged_pos
+        self.toolhead_pos = toolhead_pos
+        self.head_sensors = {}
+        self.timer = self.reactor.register_timer(self._update,
+                                                 self.reactor.NOW)
+    def add_lane(self, name, head, mover, tip0):
+        st = SimSensor(self.printer, name + '_staged')
+        gate = SimSensor(self.printer, name + '_gate')
+        gate.state = tip0 > -50.
+        st.state = tip0 >= self.staged_pos
+        self.lanes[name] = {'mover': mover, 'tip0': tip0, 'base': 0.,
+                            'head': head, 'staged': st, 'gate': gate}
+        if head not in self.head_sensors:
+            self.head_sensors[head] = SimSensor(self.printer, head + '_th')
+        return gate, st, self.head_sensors[head]
+    def tip(self, name, t=None):
+        l = self.lanes[name]
+        return l['tip0'] + l['mover'].get_position(t)
+    def _update(self, eventtime):
+        heads = collections.defaultdict(bool)
+        for name, l in self.lanes.items():
+            tip = self.tip(name, eventtime)
+            l['staged']._set_state(eventtime, tip >= self.staged_pos)
+            l['gate']._set_state(eventtime, tip > -50.)
+            heads[l['head']] |= tip >= self.toolhead_pos
+        for head, s in self.head_sensors.items():
+            s._set_state(eventtime, heads[head])
+        return eventtime + 0.002
+
+######################################################################
+# Build a simulated multi-head printer
+######################################################################
+
+def build(heads, lanes, mgr_opts=None, staged_pos=500., toolhead_pos=600.,
+          use_sensors=True):
+    """heads: list of (head_name, head_opts)
+    lanes: list of (lane_name, head_name, tools, initial_state, opts)"""
+    printer = FakePrinter()
+    printer.activations = []
+    printer.other_lines = []
+    printer.sections['parallel_lanes'] = mgr_opts or {}
+    pm = printer.load_object(None, 'parallel_motion')
+    mgr = printer.load_object(None, 'parallel_lanes')
+    path = FilamentPath(printer, staged_pos, toolhead_pos)
+    for hname, hopts in heads:
+        ext = FakeExtruder(printer.reactor, hname)
+        printer.objects[hname] = ext
+        parallel_lanes.ParallelHead(FakeConfig(printer, 'parallel_head %s'
+                                               % hname, hopts), mgr)
+    printer.objects['toolhead'].extruder = printer.objects[heads[0][0]]
+    bgs_map = {}
+    for lname, hname, tools, state, opts in lanes:
+        bgs = SimBGS(pm, 'bg_' + lname)
+        bgs_map[lname] = bgs
+        printer.objects['background_stepper bg_' + lname] = bgs
+        tip0 = {'empty': -100., 'parked': 0.,
+                'staged': staged_pos + float(opts.get('staged_offset', 0.)),
+                'loaded': toolhead_pos + 20.}[state]
+        gate, st, th = path.add_lane(lname, hname, bgs.mover, tip0)
+        sensors = {}
+        if use_sensors:
+            printer.objects['parallel_sensor %s_gate' % lname] = gate
+            printer.objects['parallel_sensor %s_staged' % lname] = st
+            printer.objects['parallel_sensor %s_th' % hname] = th
+            sensors = {'gate_sensor': '%s_gate' % lname,
+                       'staged_sensor': '%s_staged' % lname,
+                       'toolhead_sensor': '%s_th' % hname}
+        o = {'head': hname, 'tools': ','.join(str(t) for t in tools),
+             'driver': 'stepper', 'stepper': 'bg_' + lname,
+             'initial_state': state}
+        o.update(sensors)
+        o.update(opts)
+        parallel_lanes.ParallelLane(FakeConfig(printer, 'parallel_lane %s'
+                                               % lname, o), mgr)
+    # Leases need the fake stepper to report the lease mover position
+    orig_get_lease = pm.get_lease
+    def get_lease(name):
+        lease = orig_get_lease(name)
+        lease.stepper.lease_mover = lease.mover
+        return lease
+    pm.get_lease = get_lease
+    printer.send_event("klippy:connect")
+    printer.send_event("klippy:ready")
+    return printer, mgr, path, bgs_map
+
+def run(printer, main, timeout=120.):
+    """Run main(printer) inside a reactor greenlet (acts as the G-Code
+    command context) and stop the reactor when it returns."""
+    reactor = printer.reactor
+    result = {}
+    def runner(eventtime):
+        try:
+            result['value'] = main(printer)
+        except Exception as e:
+            logging.exception("sim main failed")
+            result['error'] = e
+        finally:
+            reactor.end()
+    reactor.register_callback(runner)
+    def watchdog(eventtime):
+        result['error'] = AssertionError("simulation timeout")
+        reactor.end()
+        return reactor.NEVER
+    reactor.register_timer(watchdog, reactor.monotonic() + timeout)
+    reactor.run()
+    if 'error' in result:
+        raise result['error']
+    return result.get('value')
+
+def sleep(printer, seconds):
+    r = printer.reactor
+    end = r.monotonic() + seconds
+    while r.monotonic() < end:
+        r.pause(min(end, r.monotonic() + 0.05))

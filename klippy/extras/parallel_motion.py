@@ -1,0 +1,903 @@
+# Parallel ("background") motion engine for auxiliary steppers
+#
+# Copyright (C) 2026  supercrossed <supercrossed@users.noreply.github.com>
+#
+# Concepts derived from klippy/extras/manual_stepper.py, force_move.py,
+# toolhead.py and motion_queuing.py by Kevin O'Connor.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# Why this exists
+# ===============
+#
+# Klipper moves auxiliary steppers (manual_stepper, force_move, MMU gear
+# motors, AFC lane steppers, Happy Hare gear steppers) by first calling
+# toolhead.get_last_move_time() or toolhead.flush_step_generation().  Both
+# empty the toolhead lookahead queue, which forces the print head to slow to
+# a stop.  That is the "single motion queue" limitation: nothing can move
+# while the printer keeps printing.
+#
+# The low level step generator does not have that limitation.  Every stepper
+# reads its own trapezoid queue (trapq) and every MCU runs its own timed step
+# queue.  The only real rule is: motion must be added to a stepper's trapq
+# before the global step generation time reaches it.
+#
+# This module adds a BackgroundMotion object that:
+#
+#   * plans 1D trapezoid moves, including re-planning while already moving
+#     (a filament sensor triggers in the middle of a "seek"),
+#   * adds the plan to its own trapq in short time chunks from a hook that
+#     runs right before every step generation pass (no matter who asked for
+#     that pass), so a toolhead flush never has to wait for a long
+#     background move,
+#   * never calls toolhead.get_last_move_time(), dwell(), wait_moves() or
+#     flush_step_generation(),
+#   * can start "as soon as safe" or at an exact point of the G-Code stream
+#     (toolhead lookahead timing callback - still no flush),
+#   * can temporarily take over ("lease") any existing stepper: a parked
+#     toolchanger extruder, an AFC lane stepper, a Happy Hare gear stepper.
+#
+# Two Klipper generations are supported with the same code:
+#   * mainline (2025+): klippy/extras/motion_queuing.py exists
+#   * older (Snapmaker U1 Klipper, Klipper <= v0.12): the toolhead owns step
+#     generation through toolhead.step_generators
+
+import math, logging, collections
+import chelper
+
+CHUNK_TIME_MQ = 0.250    # commit horizon past step gen time (mainline)
+CHUNK_TIME_TH = 0.750    # commit horizon past step gen time (older toolhead)
+START_MARGIN = 0.050     # margin past the last generated step time
+MIN_START_DELAY = 0.150  # minimum lead time from "now" for a fresh start
+HISTORY_TIME = 30.       # how long to remember committed pieces
+DONE_CHECK_TIME = 0.050  # completion polling interval
+EPS_T = 0.000000001
+EPS_D = 0.000001
+
+class error(Exception):
+    pass
+
+######################################################################
+# 1D trapezoid planner
+######################################################################
+
+# A piece is motion with constant acceleration that does not cross zero
+# velocity.  Velocities and accelerations are signed.
+class Piece(object):
+    __slots__ = ['t', 'dt', 'p0', 'v0', 'a']
+    def __init__(self, dt, p0, v0, a, t=None):
+        self.t = t
+        self.dt = dt
+        self.p0 = p0
+        self.v0 = v0
+        self.a = a
+    def end_v(self):
+        return self.v0 + self.a * self.dt
+    def end_p(self):
+        return self.p0 + (self.v0 + .5 * self.a * self.dt) * self.dt
+    def pos_at(self, rel_t):
+        rel_t = min(max(rel_t, 0.), self.dt)
+        return self.p0 + (self.v0 + .5 * self.a * rel_t) * rel_t
+    def vel_at(self, rel_t):
+        rel_t = min(max(rel_t, 0.), self.dt)
+        return self.v0 + self.a * rel_t
+    def split(self, rel_t):
+        rest = Piece(self.dt - rel_t, self.pos_at(rel_t), self.vel_at(rel_t),
+                     self.a)
+        self.dt = rel_t
+        return rest
+    def __repr__(self):
+        return "Piece(t=%s dt=%.6f p0=%.4f v0=%.4f a=%.2f)" % (
+            self.t, self.dt, self.p0, self.v0, self.a)
+
+def _sign(v):
+    if v > 0.:
+        return 1.
+    if v < 0.:
+        return -1.
+    return 0.
+
+def plan_move(p0, v0, p1, vmax, accel, v_end=0.):
+    """Plan motion from p0 (signed velocity v0) to p1.
+
+    Arrives at p1 with speed v_end (>= 0, in the arrival direction).
+    Handles starting while moving away from the target and overshoot (the
+    target is closer than the stopping distance).  Returns Piece objects
+    (start times unset).
+    """
+    if vmax <= 0. or accel <= 0.:
+        raise error("Invalid velocity/acceleration for planning")
+    pieces = []
+    p, v = float(p0), float(v0)
+    for _ in range(8):
+        d = p1 - p
+        if abs(d) < EPS_D and (abs(v) < EPS_D or v_end > 0.):
+            break
+        s = _sign(d)
+        if s == 0.:
+            s = -_sign(v)
+        if v * s < 0.:
+            # Moving away from the target - stop first
+            t = abs(v) / accel
+            pc = Piece(t, p, v, -_sign(v) * accel)
+            pieces.append(pc)
+            p, v = pc.end_p(), 0.
+            continue
+        u0 = abs(v)
+        D = abs(d)
+        ue = min(max(v_end, 0.), vmax)
+        dstop = 0.
+        if u0 > ue:
+            dstop = (u0 * u0 - ue * ue) / (2. * accel)
+        if dstop > D + EPS_D:
+            if ue > 0.:
+                # Can not slow to v_end in time - slow as much as possible
+                uf = math.sqrt(max(0., u0 * u0 - 2. * accel * D))
+                t = (u0 - uf) / accel
+                pieces.append(Piece(t, p, s * u0, -s * accel))
+                p, v = p1, s * uf
+                break
+            # Overshoot - stop and then reverse
+            t = u0 / accel
+            pc = Piece(t, p, s * u0, -s * accel)
+            pieces.append(pc)
+            p, v = pc.end_p(), 0.
+            continue
+        # Trapezoid u0 -> up -> ue
+        up2 = (2. * accel * D + u0 * u0 + ue * ue) * .5
+        up = min(math.sqrt(max(up2, 0.)), vmax)
+        if up >= u0:
+            t1, a1 = (up - u0) / accel, accel
+        else:
+            t1, a1 = (u0 - up) / accel, -accel
+        d1 = (u0 + up) * .5 * t1
+        t3 = max(0., (up - ue) / accel)
+        d3 = (up + ue) * .5 * t3
+        d2 = max(0., D - d1 - d3)
+        t2 = d2 / up if up > 0. else 0.
+        cp = p
+        for dt, v_s, a_s in ((t1, u0, a1), (t2, up, 0.), (t3, up, -accel)):
+            if dt > EPS_T:
+                pc = Piece(dt, cp, s * v_s, s * a_s)
+                pieces.append(pc)
+                cp = pc.end_p()
+        p, v = p1, s * ue
+        break
+    return pieces
+
+def plan_profile(p0, v0, segments, accel):
+    """Plan a multi speed profile.
+
+    segments: list of (target_pos, vmax).  Intermediate targets are passed
+    through at the next segment's speed so a "fast then slow" seek never
+    stops in the middle.
+    """
+    pieces = []
+    p, v = p0, v0
+    for i, (target, vmax) in enumerate(segments):
+        v_end = 0.
+        if i + 1 < len(segments):
+            nxt_target, nxt_v = segments[i + 1]
+            if _sign(nxt_target - target) == _sign(target - p):
+                v_end = min(nxt_v, vmax)
+        for pc in plan_move(p, v, target, vmax, accel, v_end):
+            pc.p0 = p
+            pieces.append(pc)
+            p = pc.end_p()
+            v = pc.end_v()
+        p = target
+    return pieces
+
+######################################################################
+# Klipper generation adapter
+######################################################################
+
+class MotionBackend(object):
+    def __init__(self, config):
+        self.printer = printer = config.get_printer()
+        self.reactor = printer.get_reactor()
+        self._toolhead = None
+        # Mainline Klipper has a motion_queuing module; older builds (such
+        # as the Snapmaker U1) do not, and load_object returns None
+        self.mq = printer.load_object(config, 'motion_queuing', None)
+        self.mcu = printer.lookup_object('mcu')
+        ffi_main, ffi_lib = chelper.get_ffi()
+        self.ffi_main = ffi_main
+        self.ffi_lib = ffi_lib
+        self._trapq_append = ffi_lib.trapq_append
+        nargs = len(ffi_main.typeof(ffi_lib.trapq_append).args)
+        self.trapq_has_line = (nargs >= 15)
+        self._finalize = ffi_lib.trapq_finalize_moves
+        cart_args = ffi_main.typeof(ffi_lib.cartesian_stepper_alloc).args
+        self.cartesian_new_api = (len(cart_args) >= 3)
+        self.is_mainline = self.mq is not None
+        self.chunk_time = CHUNK_TIME_MQ if self.is_mainline else CHUNK_TIME_TH
+        self.pending_hooks = []
+        printer.register_event_handler("klippy:connect", self._connect)
+    @property
+    def toolhead(self):
+        if self._toolhead is None:
+            self._toolhead = self.printer.lookup_object('toolhead')
+        return self._toolhead
+    def _connect(self):
+        for cb in self.pending_hooks:
+            # Must run before any other step generator in the same pass
+            self.toolhead.step_generators.insert(0, cb)
+        self.pending_hooks = []
+    # Trapq helpers
+    def allocate_trapq(self):
+        if self.is_mainline:
+            return self.mq.allocate_trapq()
+        return self.ffi_main.gc(self.ffi_lib.trapq_alloc(),
+                                self.ffi_lib.trapq_free)
+    def trapq_append(self, tq, t, accel_t, cruise_t, decel_t, px, py, pz,
+                     rx, ry, rz, start_v, cruise_v, accel):
+        if self.trapq_has_line:
+            self._trapq_append(tq, t, accel_t, cruise_t, decel_t, px, py, pz,
+                               rx, ry, rz, start_v, cruise_v, accel,
+                               0xFFFFFFFF)
+        else:
+            self._trapq_append(tq, t, accel_t, cruise_t, decel_t, px, py, pz,
+                               rx, ry, rz, start_v, cruise_v, accel)
+    def finalize_trapq(self, tq, free_time):
+        if self.is_mainline:
+            return # motion_queuing finalizes every trapq it allocated
+        clear = getattr(self.toolhead, 'clear_history_time', 0.)
+        if self.mcu.is_fileoutput():
+            clear = free_time - HISTORY_TIME
+        self._finalize(tq, free_time, clear)
+    def alloc_cartesian_sk(self):
+        if self.cartesian_new_api:
+            sk = self.ffi_lib.cartesian_stepper_alloc(1., 0., 0.)
+        else:
+            sk = self.ffi_lib.cartesian_stepper_alloc(b'x')
+        return self.ffi_main.gc(sk, self.ffi_lib.free)
+    # Timing
+    def kin_flush_delay(self):
+        if self.is_mainline:
+            return self.mq.get_kin_flush_delay()
+        return getattr(self.toolhead, 'kin_flush_delay', 0.001)
+    def last_step_gen_time(self):
+        if self.is_mainline:
+            return self.mq.last_step_gen_time
+        th = self.toolhead
+        return max(getattr(th, 'min_restart_time', 0.),
+                   getattr(th, 'last_flush_time', 0.))
+    def est_print_time(self, eventtime=None):
+        if eventtime is None:
+            eventtime = self.reactor.monotonic()
+        return self.mcu.estimated_print_time(eventtime)
+    def safe_start_time(self):
+        return max(self.est_print_time() + MIN_START_DELAY,
+                   self.last_step_gen_time() + self.kin_flush_delay()
+                   + START_MARGIN)
+    def note_activity(self, mq_time):
+        if self.is_mainline:
+            self.mq.note_mcu_movequeue_activity(mq_time)
+        else:
+            self.toolhead.note_mcu_movequeue_activity(mq_time)
+    def register_hook(self, callback):
+        # callback(step_gen_time) runs before every step generation pass
+        if self.is_mainline:
+            def flush_cb(flush_time, step_gen_time):
+                callback(step_gen_time)
+            self.mq.register_flush_callback(flush_cb, can_add_trapq=True)
+        else:
+            # The toolhead does not exist yet - install at klippy:connect
+            self.pending_hooks.append(callback)
+
+######################################################################
+# Motion requests
+######################################################################
+
+class MotionRequest(object):
+    def __init__(self, kind, target=None, speed=None, accel=None,
+                 seek_speed=None, seek_window=0., sensor=None,
+                 trigger_state=True, trigger_offset=0., not_before=0.,
+                 wait_lookahead=False, relative=False, label=None):
+        self.kind = kind                # 'move' or 'seek'
+        self.target = target
+        self.speed = speed
+        self.accel = accel
+        self.seek_speed = seek_speed
+        self.seek_window = seek_window
+        self.sensor = sensor
+        self.trigger_state = trigger_state
+        self.trigger_offset = trigger_offset
+        self.not_before = not_before
+        self.wait_lookahead = wait_lookahead
+        self.relative = relative
+        self.label = label
+        self.started = False
+        self.start_time = None
+        self.start_pos = None
+        self.triggered = False
+        self.trigger_time = None
+        self.trigger_pos = None
+        self.result_override = None
+        self.done = False
+        self.result = None
+        self.end_pos = None
+        self.callbacks = []
+    def add_callback(self, cb):
+        if self.done:
+            cb(self)
+        else:
+            self.callbacks.append(cb)
+    def finish(self, result, end_pos):
+        if self.done:
+            return
+        self.done = True
+        self.result = result
+        self.end_pos = end_pos
+        cbs, self.callbacks = self.callbacks, []
+        for cb in cbs:
+            try:
+                cb(self)
+            except Exception:
+                logging.exception("parallel_motion: request callback error")
+    def wait(self, reactor, timeout=None, can_pause=True):
+        if not can_pause:
+            return self.done
+        eventtime = reactor.monotonic()
+        end = None if timeout is None else eventtime + timeout
+        while not self.done:
+            if end is not None and eventtime > end:
+                return False
+            eventtime = reactor.pause(eventtime + DONE_CHECK_TIME)
+        return True
+
+######################################################################
+# Background motion object
+######################################################################
+
+class BackgroundMotion(object):
+    """No-flush 1D motion generator that owns one trapq."""
+    def __init__(self, pm, name, start_pos=0.):
+        self.pm = pm
+        self.printer = pm.printer
+        self.reactor = pm.reactor
+        self.backend = pm.backend
+        self.name = name
+        self.trapq = self.backend.allocate_trapq()
+        self.can_pause = not self.backend.mcu.is_fileoutput()
+        # Steppers that read our trapq (old toolhead generation only)
+        self.steppers = []
+        # Committed state (end of what is in the trapq)
+        self.end_time = 0.
+        self.end_pos = float(start_pos)
+        self.end_v = 0.
+        # Planned but not yet committed
+        self.pending = collections.deque()
+        self.next_piece_time = None
+        self.history = collections.deque()
+        # Requests
+        self.queue = collections.deque()
+        self.active = None
+        self.last_result = None
+        self.enabled = True
+        self.lock_reason = None
+        self.stats_moves = 0
+        self.stats_retargets = 0
+        self.fell_behind = 0
+        self.position_callbacks = []
+        self.done_timer = self.reactor.register_timer(self._done_check)
+        pm.register_mover(self)
+    # Stepper attachment
+    def attach_stepper(self, stepper):
+        stepper.set_trapq(self.trapq)
+        if stepper not in self.steppers:
+            self.steppers.append(stepper)
+    def detach_stepper(self, stepper):
+        if stepper in self.steppers:
+            self.steppers.remove(stepper)
+    # Status helpers
+    def is_busy(self):
+        return (self.active is not None or bool(self.queue)
+                or bool(self.pending))
+    def is_moving(self, eventtime=None):
+        return (self.is_busy()
+                or self.backend.est_print_time(eventtime) < self.end_time)
+    def all_steps_generated(self):
+        return (not self.is_busy() and self.backend.last_step_gen_time()
+                >= self.end_time + self.backend.kin_flush_delay())
+    def set_lock(self, reason):
+        self.lock_reason = reason
+    def check_available(self):
+        if self.lock_reason:
+            raise self.printer.command_error(
+                "%s: background motion unavailable (%s)"
+                % (self.name, self.lock_reason))
+    # Position tracking
+    def get_commanded_end(self):
+        if self.pending:
+            return self.pending[-1].end_p()
+        return self.end_pos
+    def get_position(self, print_time=None):
+        if print_time is None:
+            print_time = self.backend.est_print_time()
+        if print_time >= self.end_time:
+            return self.end_pos
+        for pc in reversed(self.history):
+            if pc.t <= print_time:
+                return pc.pos_at(print_time - pc.t)
+        if self.history:
+            return self.history[0].p0
+        return self.end_pos
+    def get_velocity(self, print_time=None):
+        if print_time is None:
+            print_time = self.backend.est_print_time()
+        if print_time >= self.end_time:
+            return 0.
+        for pc in reversed(self.history):
+            if pc.t <= print_time:
+                return pc.vel_at(print_time - pc.t)
+        return 0.
+    def set_position(self, pos):
+        if self.is_busy():
+            raise self.printer.command_error(
+                "%s: can not set position while moving" % (self.name,))
+        self.end_pos = float(pos)
+        self.end_v = 0.
+        self.history.clear()
+        for s in self.steppers:
+            s.set_position((self.end_pos, 0., 0.))
+    def note_external_motion(self, end_time, end_pos):
+        # Motion added to our trapq by someone else (virtual gcode axis)
+        self.end_time = max(self.end_time, end_time)
+        self.end_pos = end_pos
+        self.end_v = 0.
+    # Request submission
+    def submit(self, req):
+        if not self.enabled:
+            raise self.printer.command_error("%s: disabled" % (self.name,))
+        self.check_available()
+        self.queue.append(req)
+        if not req.wait_lookahead:
+            self._try_start_next()
+        return req
+    def release_lookahead(self, req, print_time):
+        # Called from a toolhead lookahead timing callback - must not pause
+        req.not_before = max(req.not_before, print_time)
+        req.wait_lookahead = False
+        self._try_start_next()
+        self.reactor.update_timer(self.done_timer, self.reactor.NOW)
+    def _try_start_next(self):
+        while self.active is None and self.queue:
+            req = self.queue[0]
+            if req.wait_lookahead:
+                return
+            self.queue.popleft()
+            self._start_request(req)
+    def _start_request(self, req):
+        self.active = req
+        req.started = True
+        p0 = self.get_commanded_end()
+        target = req.target
+        if req.relative:
+            target = p0 + req.target
+            req.target = target
+        req.start_pos = p0
+        s = _sign(target - p0) or 1.
+        seek_speed = req.seek_speed or req.speed
+        if req.kind == 'move':
+            segments = [(target, req.speed)]
+        elif req.kind == 'seek':
+            window = min(abs(req.seek_window), abs(target - p0))
+            mid = target - s * window
+            if window > EPS_D and abs(mid - p0) > EPS_D:
+                segments = [(mid, req.speed), (target, seek_speed)]
+            else:
+                segments = [(target, seek_speed)]
+            if req.sensor is not None and \
+               req.sensor.get_state() == req.trigger_state:
+                # Already in the trigger state before moving
+                req.triggered = True
+                req.trigger_time = self.backend.est_print_time()
+                req.trigger_pos = p0
+                segments = []
+                if abs(req.trigger_offset) > EPS_D:
+                    segments = [(p0 + s * req.trigger_offset, seek_speed)]
+            elif req.sensor is not None:
+                req.sensor.add_listener(self._sensor_event)
+        else:
+            raise error("Unknown request kind %s" % (req.kind,))
+        pieces = plan_profile(p0, 0., segments, req.accel) if segments else []
+        if not pieces:
+            self.active = None
+            self._finish_req(req, 'triggered' if req.triggered else 'ok')
+            self._try_start_next()
+            return
+        self.pending.extend(pieces)
+        start = max(self.end_time, req.not_before,
+                    self.backend.safe_start_time())
+        self.next_piece_time = start
+        req.start_time = start
+        self.stats_moves += 1
+        self._commit_until(start + self.backend.chunk_time)
+        self.backend.note_activity(self.end_time)
+        self.reactor.update_timer(self.done_timer, self.reactor.NOW)
+    def _finish_req(self, req, result):
+        if req.sensor is not None:
+            req.sensor.remove_listener(self._sensor_event)
+        self.last_result = result
+        req.finish(result, self.end_pos)
+    # Commit pending pieces to the trapq
+    def _commit_until(self, t_limit):
+        appended = False
+        chunk = self.backend.chunk_time
+        while self.pending and self.end_time < t_limit:
+            pc = self.pending[0]
+            start = self.next_piece_time
+            if start is None:
+                start = self.end_time
+            if start + pc.dt > t_limit + chunk and pc.dt > 2. * chunk:
+                # Long piece - split so we never commit too far ahead
+                rest = pc.split(max(t_limit - start, chunk))
+                self.pending[0] = rest
+            else:
+                self.pending.popleft()
+            pc.p0 = self.end_pos     # exact continuity
+            pc.t = start
+            direction = _sign(pc.v0) or _sign(pc.a)
+            if direction == 0.:
+                self.end_time = start + pc.dt
+                self.next_piece_time = self.end_time
+                continue
+            self.backend.trapq_append(self.trapq, start, pc.dt, 0., 0.,
+                                      pc.p0, 0., 0., direction, 0., 0.,
+                                      abs(pc.v0), 0., pc.a * direction)
+            self.history.append(pc)
+            self.end_time = start + pc.dt
+            self.end_pos = pc.end_p()
+            self.end_v = pc.end_v()
+            self.next_piece_time = self.end_time
+            appended = True
+        if not self.pending:
+            self.next_piece_time = None
+            if abs(self.end_v) < 0.0001:
+                self.end_v = 0.
+        expire = self.end_time - HISTORY_TIME
+        while len(self.history) > 2 and \
+              self.history[0].t + self.history[0].dt < expire:
+            self.history.popleft()
+        if appended:
+            for cb in self.position_callbacks:
+                cb(self.end_pos)
+        return appended
+    def on_step_gen(self, step_gen_time):
+        # Called right before every step generation pass (must not pause)
+        if self.pending:
+            kfd = self.backend.kin_flush_delay()
+            if self.end_time < step_gen_time and abs(self.end_v) > EPS_D:
+                self.fell_behind += 1
+                logging.error("%s: background motion fell behind step"
+                              " generation (end=%.6f sg=%.6f)", self.name,
+                              self.end_time, step_gen_time)
+            elif self.end_time < step_gen_time and \
+                 (self.next_piece_time or 0.) < step_gen_time + kfd:
+                # Stopped and about to resume - re-base to a safe time
+                self.next_piece_time = step_gen_time + kfd + START_MARGIN
+            need = step_gen_time + kfd + self.backend.chunk_time
+            if self.end_time < need and self._commit_until(need):
+                self.backend.note_activity(self.end_time)
+    def generate_steps(self, step_gen_time):
+        # Older toolhead generation: generate steps for attached steppers
+        for s in self.steppers:
+            s.generate_steps(step_gen_time)
+        self.backend.finalize_trapq(
+            self.trapq, step_gen_time - self.backend.kin_flush_delay())
+    # Sensor handling
+    def _sensor_event(self, eventtime, state):
+        req = self.active
+        if req is None or req.kind != 'seek' or req.triggered:
+            return
+        if state != req.trigger_state:
+            return
+        trig_time = self.backend.est_print_time(eventtime)
+        if req.start_time is not None:
+            trig_time = max(trig_time, req.start_time)
+        trig_time = min(trig_time, max(self.end_time, req.start_time or 0.))
+        req.triggered = True
+        req.trigger_time = trig_time
+        req.trigger_pos = self.get_position(trig_time)
+        s = _sign(req.target - req.start_pos) or 1.
+        new_target = req.trigger_pos + s * req.trigger_offset
+        self.retarget(new_target, req.seek_speed or req.speed, req.accel)
+        if req.sensor is not None:
+            req.sensor.remove_listener(self._sensor_event)
+    def retarget(self, new_target, speed, accel):
+        # Drop uncommitted motion and re-plan from the committed end state
+        self.stats_retargets += 1
+        self.pending.clear()
+        p0, v0 = self.end_pos, self.end_v
+        pieces = plan_move(p0, v0, new_target, speed, accel)
+        if not pieces:
+            self.next_piece_time = None
+            self.reactor.update_timer(self.done_timer, self.reactor.NOW)
+            return
+        if abs(v0) > EPS_D:
+            self.next_piece_time = self.end_time
+        else:
+            self.next_piece_time = max(self.end_time,
+                                       self.backend.safe_start_time())
+        p = p0
+        for pc in pieces:
+            pc.p0 = p
+            p = pc.end_p()
+        self.pending.extend(pieces)
+        if abs(v0) <= EPS_D:
+            self._commit_until(self.next_piece_time + self.backend.chunk_time)
+        self.backend.note_activity(max(self.end_time,
+                                       self.next_piece_time or 0.))
+        self.reactor.update_timer(self.done_timer, self.reactor.NOW)
+    def stop(self, accel=None, clear_queue=True):
+        if clear_queue:
+            q = list(self.queue)
+            self.queue.clear()
+            for req in q:
+                req.finish('cancelled', self.get_commanded_end())
+        if not self.pending and self.active is None:
+            return
+        if accel is None:
+            accel = 1000.
+            if self.active is not None and self.active.accel:
+                accel = self.active.accel
+        self.pending.clear()
+        v0 = self.end_v
+        if abs(v0) > EPS_D:
+            pc = Piece(abs(v0) / accel, self.end_pos, v0, -_sign(v0) * accel)
+            self.pending.append(pc)
+            self.next_piece_time = self.end_time
+        else:
+            self.next_piece_time = None
+        if self.active is not None:
+            self.active.result_override = 'stopped'
+        self.reactor.update_timer(self.done_timer, self.reactor.NOW)
+    # Completion detection
+    def _done_check(self, eventtime):
+        req = self.active
+        if req is None:
+            if self.queue and not self.queue[0].wait_lookahead:
+                self._try_start_next()
+                return eventtime + DONE_CHECK_TIME
+            return self.reactor.NEVER
+        if self.pending:
+            # Keep motion flowing even if nothing else requests flushes
+            self.backend.note_activity(max(self.end_time,
+                                           self.next_piece_time or 0.))
+            return eventtime + DONE_CHECK_TIME
+        est = self.backend.est_print_time(eventtime)
+        if est < self.end_time and self.can_pause:
+            return eventtime + min(DONE_CHECK_TIME,
+                                   max(0.005, self.end_time - est))
+        self.active = None
+        result = req.result_override
+        if result is None:
+            if req.kind == 'seek':
+                result = 'triggered' if req.triggered else 'not_triggered'
+            else:
+                result = 'ok'
+        self._finish_req(req, result)
+        self._try_start_next()
+        if self.active is not None or self.queue:
+            return eventtime + DONE_CHECK_TIME
+        return self.reactor.NEVER
+    def wait_idle(self, timeout=None, steps_generated=False):
+        if not self.can_pause:
+            # Batch/file output mode: let the flush logic run the motion
+            if self.is_busy():
+                self.backend.note_activity(self.end_time)
+            return True
+        eventtime = self.reactor.monotonic()
+        end = None if timeout is None else eventtime + timeout
+        while self.is_moving(eventtime) or (
+                steps_generated and not self.all_steps_generated()):
+            if end is not None and eventtime > end:
+                return False
+            if steps_generated and not self.is_moving(eventtime):
+                # Nudge the flush timer so remaining steps get generated
+                self.backend.note_activity(self.end_time
+                                           + self.backend.kin_flush_delay())
+            eventtime = self.reactor.pause(eventtime + DONE_CHECK_TIME)
+        return True
+    def shutdown(self):
+        self.pending.clear()
+        self.queue.clear()
+        self.active = None
+        self.enabled = False
+    def get_status(self, eventtime):
+        est = self.backend.est_print_time(eventtime)
+        return {
+            'position': round(self.get_position(est), 4),
+            'velocity': round(self.get_velocity(est), 4),
+            'target': round(self.get_commanded_end(), 4),
+            'busy': self.is_busy() or est < self.end_time,
+            'queued': len(self.queue),
+            'last_result': self.last_result,
+            'locked': self.lock_reason or "",
+            'moves': self.stats_moves,
+            'retargets': self.stats_retargets,
+        }
+
+######################################################################
+# Stepper lease (temporarily drive an existing stepper)
+######################################################################
+
+class StepperLease(object):
+    """Borrow an existing stepper (parked extruder, AFC/HH lane stepper).
+
+    While leased the stepper reads a private trapq through a private
+    cartesian kinematic, so any motion we add can never collide with its
+    owner's motion queue.  On release the owner's kinematic, trapq and
+    coordinate system are restored; the physical motor position (MCU step
+    count) is kept, exactly like force_move/multiACE do.
+    """
+    def __init__(self, pm, stepper, name=None):
+        self.pm = pm
+        self.printer = pm.printer
+        self.stepper = stepper
+        self.name = name or stepper.get_name()
+        self.mover = BackgroundMotion(pm, "lease %s" % (self.name,))
+        self.sk = pm.backend.alloc_cartesian_sk()
+        self.active = False
+        self.saved_sk = None
+        self.saved_tq = None
+        self.saved_pos = 0.
+        self.total_moved = 0.
+    def acquire(self):
+        if self.active:
+            return self.mover
+        st = self.stepper
+        self.saved_pos = st.get_commanded_position()
+        self.saved_sk = st.set_stepper_kinematics(self.sk)
+        self.saved_tq = st.set_trapq(self.mover.trapq)
+        self.mover.end_pos = 0.
+        self.mover.end_v = 0.
+        self.mover.history.clear()
+        st.set_position((0., 0., 0.))
+        self.mover.steppers = [st]
+        self.active = True
+        self.pm.note_lease(self, True)
+        return self.mover
+    def release(self, wait=True, stop=False):
+        if not self.active:
+            return True
+        if stop and self.mover.is_busy():
+            self.mover.stop()
+        if wait:
+            if not self.mover.wait_idle(timeout=30., steps_generated=True):
+                raise self.printer.command_error(
+                    "%s: timeout waiting for background motion" % self.name)
+        elif not self.mover.all_steps_generated():
+            return False
+        st = self.stepper
+        moved = st.get_commanded_position()
+        self.total_moved += moved
+        st.set_trapq(self.saved_tq)
+        st.set_stepper_kinematics(self.saved_sk)
+        st.set_position((self.saved_pos, 0., 0.))
+        self.mover.steppers = []
+        self.active = False
+        self.pm.note_lease(self, False)
+        return True
+
+######################################################################
+# Lookahead scheduling helpers
+######################################################################
+
+def lookahead_schedule(printer, callback):
+    """Call callback(print_time) when the toolhead's G-Code stream reaches
+    the current point, WITHOUT flushing the lookahead queue."""
+    toolhead = printer.lookup_object('toolhead')
+    last_move = toolhead.lookahead.get_last()
+    if last_move is not None:
+        last_move.timing_callbacks.append(callback)
+        return
+    # Lookahead empty - everything is already in the trapq
+    callback(toolhead.print_time)
+
+######################################################################
+# Global object
+######################################################################
+
+class PrinterParallelMotion(object):
+    def __init__(self, config):
+        self.printer = config.get_printer()
+        self.reactor = self.printer.get_reactor()
+        self.backend = MotionBackend(config)
+        self.movers = []
+        self.leases = {}
+        self.lease_by_stepper = {}
+        self.backend.register_hook(self._step_gen_hook)
+        self.printer.register_event_handler("klippy:shutdown",
+                                            self._handle_shutdown)
+        self.printer.register_event_handler("klippy:connect",
+                                            self._handle_connect)
+        gcode = self.printer.lookup_object('gcode')
+        gcode.register_command("PARALLEL_MOTION_STATUS",
+                               self.cmd_PARALLEL_MOTION_STATUS,
+                               desc=self.cmd_PARALLEL_MOTION_STATUS_help)
+        self._orig_set_extruder = None
+    def register_mover(self, mover):
+        self.movers.append(mover)
+    def _step_gen_hook(self, step_gen_time):
+        for m in self.movers:
+            m.on_step_gen(step_gen_time)
+        if not self.backend.is_mainline:
+            for m in self.movers:
+                m.generate_steps(step_gen_time)
+    def _handle_shutdown(self):
+        for m in self.movers:
+            m.shutdown()
+    # Stepper lookup and leasing
+    def lookup_stepper(self, name):
+        fm = self.printer.lookup_object('force_move', None)
+        if fm is not None and name in getattr(fm, 'steppers', {}):
+            return fm.steppers[name]
+        # Extruders are registered under their section name
+        obj = self.printer.lookup_object(name, None)
+        es = getattr(obj, 'extruder_stepper', None)
+        if es is not None and hasattr(es, 'stepper'):
+            return es.stepper
+        raise self.printer.config_error("Unknown stepper '%s'" % (name,))
+    def get_lease(self, stepper_name):
+        lease = self.leases.get(stepper_name)
+        if lease is None:
+            stepper = self.lookup_stepper(stepper_name)
+            lease = StepperLease(self, stepper, stepper_name)
+            self.leases[stepper_name] = lease
+        return lease
+    def note_lease(self, lease, active):
+        if active:
+            self.lease_by_stepper[id(lease.stepper)] = lease
+        else:
+            self.lease_by_stepper.pop(id(lease.stepper), None)
+    def find_active_lease(self, stepper):
+        return self.lease_by_stepper.get(id(stepper))
+    # Toolchange interlock: never activate an extruder whose stepper is
+    # leased for background motion.  Wraps toolhead.set_extruder so every
+    # toolchange path (ACTIVATE_EXTRUDER, U1 SWITCH_EXTRUDER, T<n> macros,
+    # toolchanger plugins) is covered.
+    def _handle_connect(self):
+        toolhead = self.printer.lookup_object('toolhead')
+        if self._orig_set_extruder is not None:
+            return
+        orig = toolhead.set_extruder
+        self._orig_set_extruder = orig
+        pm = self
+        def set_extruder(extruder, extrude_pos, *args, **kwargs):
+            pm._before_activate(extruder)
+            return orig(extruder, extrude_pos, *args, **kwargs)
+        toolhead.set_extruder = set_extruder
+    def _before_activate(self, extruder):
+        es = getattr(extruder, 'extruder_stepper', None)
+        st = getattr(es, 'stepper', None)
+        if st is None:
+            return
+        lease = self.find_active_lease(st)
+        if lease is None:
+            return
+        logging.info("parallel_motion: releasing %s before activation",
+                     lease.name)
+        self.printer.send_event("parallel_motion:pre_activate", extruder)
+        lease.release(wait=True, stop=True)
+    cmd_PARALLEL_MOTION_STATUS_help = "Report background motion state"
+    def cmd_PARALLEL_MOTION_STATUS(self, gcmd):
+        eventtime = self.reactor.monotonic()
+        b = self.backend
+        lines = ["parallel_motion: backend=%s chunk=%.3fs sg=%.3f est=%.3f"
+                 % ("motion_queuing" if b.is_mainline else "toolhead",
+                    b.chunk_time, b.last_step_gen_time(),
+                    b.est_print_time(eventtime))]
+        for m in self.movers:
+            st = m.get_status(eventtime)
+            lines.append("  %s: pos=%.3f target=%.3f busy=%s last=%s"
+                         " moves=%d retargets=%d behind=%d"
+                         % (m.name, st['position'], st['target'], st['busy'],
+                            st['last_result'], st['moves'], st['retargets'],
+                            m.fell_behind))
+        gcmd.respond_info("\n".join(lines))
+
+def load_config(config):
+    return PrinterParallelMotion(config)
