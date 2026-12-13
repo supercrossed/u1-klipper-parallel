@@ -148,6 +148,32 @@ LAYOUTS = {
     'u1-emu': [loaded('gate0')] + CHANGE,
 }
 
+# "The MMU is on another toolhead" in docs/Parallel_AFC_HappyHare.md: the EMU
+# on toolhead 2, single spools on the others
+SPOOL1 = """[parallel_lane spool1]
+head: extruder1
+tools: 1
+driver: u1_feeder
+feeder: left
+channel: 0
+initial_state: loaded
+"""
+
+def emu_on_toolhead_2(cfgdir):
+    fn = os.path.join(cfgdir, 'parallel', 'lanes', 'u1-emu.cfg')
+    with open(fn) as f:
+        text = f.read()
+    text = text.replace('head: extruder1\ntools: 1\n',
+                        'head: extruder2\ntools: 2\n')
+    text = text.replace('head: extruder1\n', 'head: extruder2\n')
+    text = re.sub(r'\[parallel_lane spool2\]\n(?:(?!\[).*\n)*',
+                  lambda m: SPOOL1 + '\n', text)
+    with open(fn, 'w') as f:
+        f.write(text)
+    with open(os.path.join(ROOT, 'docs', 'Parallel_AFC_HappyHare.md'),
+              encoding='utf-8') as f:
+        assert SPOOL1 in f.read(), "the guide has another spool1"
+
 ######################################################################
 # Machine G-code for OrcaSlicer (config/parallel/orcaslicer)
 ######################################################################
@@ -396,6 +422,14 @@ def main():
             mode = 'parallel' if layout in ('u1-afc', 'u1-emu') else None
             t.run(layout, t.prepare(layout, mode),
                   BEGIN + MATERIALS + lines + END, mcus)
+            if layout == 'u1-emu':
+                cfg = t.prepare(layout, mode)
+                emu_on_toolhead_2(os.path.dirname(cfg))
+                t.run(layout + ' (EMU on toolhead 2)', cfg,
+                      BEGIN + MATERIALS
+                      + [l.replace('T=1', 'T=2').replace('0,1,0', '0,2,1')
+                         for l in lines]
+                      + ['PARALLEL_TOOL_CHANGE T=1'] + END, mcus)
             if layout == 'u1-afc':
                 t.run(layout + ' (AFC changes the tools)', t.prepare(layout),
                       BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,

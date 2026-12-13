@@ -16,20 +16,23 @@ The same applies to Snapmaker Orca.
 
 Choose **one** way, not both.
 
-### A) On the printer (recommended)
+### A) On the printer (recommended for the U1)
 
 Nothing to install on your PC. Create the file
 `extended/moonraker/parallel_preload.cfg` in Fluidd or Mainsail:
 
 ```ini
 [parallel_preload]
-options: --replace-t --lookahead 2
+options: --replace-t --lookahead 2 --printer-cfg /home/lava/printer_data/config/extended/klipper/parallel/lanes/u1-steppers.cfg
 ```
+
+Write the name of your own lane layout at the end. The script then knows
+which lanes share a toolhead.
 
 Restart Moonraker. Every uploaded file is processed before it can be
 printed, also with "Upload and print".
 
-### B) On your PC
+### B) On your PC (every other printer)
 
 Needs Python 3 and the file `scripts/parallel_preload.py`. In OrcaSlicer
 open *Process → Others → Post-processing Scripts* and enter:
@@ -43,48 +46,88 @@ Linux:    /usr/bin/python3 "/path/to/parallel_preload.py" --replace-t --lookahea
 
 | Who does the tool changes | Use |
 |---|---|
-| Klipper Parallel (own lane motors, U1 feeders, AFC or Happy Hare with `tool_changes: parallel`) | `--replace-t` |
-| AFC or Happy Hare (`tool_changes: framework`) | leave it out |
+| Klipper Parallel, set A in [step 2](#which-one-do-i-need) (own lane motors, U1 feeders, AFC or Happy Hare with `tool_changes: parallel`) | `--replace-t` |
+| AFC or Happy Hare, set B or C (`tool_changes: framework`) | leave it out |
 
 ## 2. Machine G-code
 
 *Printer settings (pencil next to the printer) → Machine G-code*. Save it as
 a printer profile of your own.
 
-There is no single G-code for everything. It depends on your printer and on
-who does the tool changes (`tool_changes` in `user/variables.cfg`).
-
 ### Which one do I need?
 
-**Snapmaker U1.** Copy the whole file into the field. The files are made from
-the standard U1 profile of OrcaSlicer plus the start G-code of the AFC and
-Happy Hare guides. They are also on the printer, in `parallel/orcaslicer/`.
+You need **one** set: A, B or C. Never mix them. One set is for the whole
+printer, with all its toolheads, also if only one toolhead has an MMU.
 
-| Field | Klipper Parallel does the tool changes | AFC does the tool changes | Happy Hare does the tool changes |
+| Your Snapmaker U1 | Set |
+|---|---|
+| One MMU (EMU, Box Turtle, ...) on one toolhead, single spools on the others | **A** |
+| MMUs on several toolheads, filaments are preloaded while another toolhead prints | **A** |
+| Own lane motors, or the feeders of the U1 | **A** |
+| AFC changes the filaments by itself, Klipper Parallel only moves the next one closer | B |
+| Happy Hare changes the filaments by itself, Klipper Parallel only moves the next one closer | C |
+
+Set A is the full preload. The MMU still belongs to Happy Hare or AFC, but
+Klipper Parallel decides when a toolhead or a lane is changed. B and C are
+for the first tests, or if all your filaments go through one toolhead.
+
+**Every other printer:** see
+[the general version](#the-general-version-for-every-other-printer).
+
+### The files for the U1
+
+Take one column. Delete what is in the field in OrcaSlicer and paste the
+whole file. The files are also on the printer, in `parallel/orcaslicer/`.
+
+| | A: Klipper Parallel | B: AFC | C: Happy Hare |
 |---|---|---|---|
-| `tool_changes` | `parallel` | `framework` | `framework` |
-| Script | with `--replace-t` | without | without |
+| `tool_changes` in `user/variables.cfg` | `parallel` | `framework` | `framework` |
+| Script (step 1) | with `--replace-t` | without `--replace-t` | without `--replace-t` |
 | Machine start G-code | [u1-parallel-start](../config/parallel/orcaslicer/u1-parallel-start.gcode) | [u1-afc-start](../config/parallel/orcaslicer/u1-afc-start.gcode) | [u1-happy-hare-start](../config/parallel/orcaslicer/u1-happy-hare-start.gcode) |
 | Change filament G-code | [u1-parallel-change](../config/parallel/orcaslicer/u1-parallel-change.gcode) | [afc-change](../config/parallel/orcaslicer/afc-change.gcode) | [happy-hare-change](../config/parallel/orcaslicer/happy-hare-change.gcode) |
 | Machine end G-code | keep the standard | keep the standard | `MMU_END` in front of the standard |
 | After layer change | keep the standard | keep the standard | add `MMU_UPDATE_HEIGHT` |
 | Pause, before layer change | keep the standard | keep the standard | keep the standard |
 
-* Your lanes belong to AFC or Happy Hare, but `tool_changes` is `parallel`?
-  Use the **first** column. Do not use the `MMU_...` start and end macros
-  there.
-* Own lane motors or U1 feeders: always the first column.
+`afc-change` and `happy-hare-change` are the unchanged default lines of the
+[AFC](https://www.afcproject.dev/installation/slicer-setup.html) and
+[Happy Hare](https://moggieuk.github.io/Happy-Hare-Doc/Slicer-Setup/) guides.
+The start files are the U1 profile plus the start lines of those guides.
+`u1-parallel-change` is the change G-code of the U1 profile, without the
+parts that Klipper Parallel does itself.
 
-**Every other printer:** see
-[the general version](#the-general-version-for-every-other-printer).
+"Keep the standard" means: do not change what the U1 profile has there.
+
+With set A, do not add the `MMU_...` start and end macros of Happy Hare.
+
+The *Change filament G-code* runs at **every** change, for single spools and
+for MMU lanes. It only says which filament is next. Klipper Parallel knows
+from your lane layout if that is a toolhead swap or a lane change.
+
+### Example: EMU on toolhead 2, single spools on toolheads 0, 1 and 3
+
+| Where | What to set |
+|---|---|
+| OrcaSlicer, machine G-code | set **A**: `u1-parallel-start` and `u1-parallel-change`, nothing else |
+| `u1-parallel-start` | remove the `;` in front of the two lines for `EXTRUDER=0`, `EXTRUDER=1` and `EXTRUDER=3` |
+| OrcaSlicer, number of extruders | 7 |
+| Script | `--replace-t --lookahead 2 --printer-cfg .../lanes/u1-emu.cfg` |
+| Printer config | `lanes/u1-emu.cfg`, changed for [toolhead 2](Parallel_AFC_HappyHare.md#the-mmu-is-on-another-toolhead) |
+
+| Filament in OrcaSlicer | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
+|---|---|---|---|---|---|---|---|
+| T number | T0 | T1 | T2 | T3 | T4 | T5 | T6 |
+| Toolhead | 0 | 1 | **2** | 3 | **2** | **2** | **2** |
+| Filament from | spool | spool | EMU lane 0 | spool | EMU lane 1 | EMU lane 2 | EMU lane 3 |
 
 ### What is different from the standard U1 profile
 
-The standard start G-code feeds, calibrates and primes every toolhead before the
+The files are made from the standard U1 profile of OrcaSlicer plus the start
+G-code of the AFC and Happy Hare guides. The standard start G-code feeds, calibrates and primes every toolhead before the
 print. With an MMU this would load and unload filament for minutes, or use
 the wrong feeder.
 
-| Part of the profile | Klipper Parallel | AFC | Happy Hare |
+| Part of the profile | A: Klipper Parallel | B: AFC | C: Happy Hare |
 |---|---|---|---|
 | `SM_PRINT_AUTO_FEED`, `SM_PRINT_FLOW_CALIBRATE` for every toolhead | off. Turn it on for toolheads with one spool, see below | off | off |
 | `M104 S0` for every toolhead | removed, it would turn off the heat of a preload | removed | removed |
@@ -105,7 +148,7 @@ SM_PRINT_FLOW_CALIBRATE EXTRUDER=0
 
 Leave the `;` for toolheads with an MMU or with more than one lane.
 
-**Happy Hare on another toolhead than toolhead 0:** change `PICK_EXTRUDER` in
+**Set C, with Happy Hare on another toolhead than toolhead 0:** change `PICK_EXTRUDER` in
 the start G-code, for example to `PICK_EXTRUDER1` for toolhead 1.
 
 ### The general version, for every other printer
@@ -113,7 +156,7 @@ the start G-code, for example to `PICK_EXTRUDER1` for toolhead 1.
 Take your own G-code and add the lines from here. Lines that start with
 `; ----` are the places for your own commands.
 
-**Klipper Parallel does the tool changes**
+**A: Klipper Parallel does the tool changes**
 
 Machine start G-code:
 
@@ -144,7 +187,7 @@ PRINT_END
 
 Also put `_CANCEL_PRINT_PARALLEL` into your `CANCEL_PRINT` macro.
 
-**AFC does the tool changes**
+**B: AFC does the tool changes**
 
 Machine start G-code:
 
@@ -167,7 +210,7 @@ T[next_extruder] PURGE_LENGTH=[flush_length]
 
 Machine end G-code: as above.
 
-**Happy Hare does the tool changes**
+**C: Happy Hare does the tool changes**
 
 Machine start G-code:
 
@@ -286,7 +329,7 @@ If both are on, the commands in the print file win.
 | Value | Purge | Prime tower |
 |---|---|---|
 | `"discard"` | new colours at the U1's waste position | small, only to start clean |
-| `"slicer"` | none, less waste position use | has to be large enough for a full colour change |
+| `"slicer"` | none | has to be large enough for a full colour change |
 | `"custom"` | your macro | as you like |
 
 **Which colour on which lane?** Colours that follow each other often
@@ -298,8 +341,8 @@ fast:
 ; parallel_preload: tool changes: 7 (fast toolhead swaps: 6, lane changes on the same toolhead: 1, unmapped: 0)
 ```
 
-For this line the script has to know your lanes:
-`--printer-cfg /home/lava/printer_data/config/extended/klipper/parallel/lanes/u1-steppers.cfg`
+For this line the script has to know your lanes, see `--printer-cfg` in
+[step 1](#1-turn-on-the-script).
 
 Try it with the [multicolour cube](Parallel_Test_Cube.md).
 
@@ -308,7 +351,7 @@ Try it with the [multicolour cube](Parallel_Test_Cube.md).
 | Option | Default | Meaning |
 |---|---|---|
 | `--replace-t` | off | `T<n>` becomes `PARALLEL_TOOL_CHANGE T=<n>` |
-| `--lookahead N` | 1 | preload the next N lanes after each change (one per toolhead) |
+| `--lookahead N` | 1 | preload the next N lanes after each change. One per toolhead, if the script knows your lanes (`--printer-cfg`) |
 | `--lead-time S` | 0 | preload S seconds before the change. `preload_lead_time` in `materials.cfg` is the better choice |
 | `--no-materials` | | do not send filament types and temperatures |
 | `--no-eta` | | do not send the time to the next change. `preheat_time` then has no effect |

@@ -11,16 +11,19 @@ It only adds files, no file of the printer is changed.
 
 ## 1. Get the firmware image
 
-**From GitHub (recommended).** Download it from the *Releases* page, or
-build it yourself: *Actions → U1 firmware → Run workflow*. There are two
-images:
+**From GitHub (recommended).** Download it from the
+[Releases page](https://github.com/supercrossed/u1-klipper-parallel/releases).
+There are two images:
 
 | Image | For |
 |---|---|
 | `U1_extended-parallel_...` | U1 without AFC |
 | `U1_extended-afc-parallel_...` | U1 with AFC-Klipper-Add-On |
 
-**On your own computer** (Linux or macOS with Docker):
+**Build it on GitHub.** Make a fork of this repository, then in your fork:
+*Actions → U1 firmware → Run workflow*.
+
+**Build it on your own computer** (Linux or macOS with Docker):
 
 ```bash
 git clone https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware.git
@@ -51,7 +54,11 @@ files. The next firmware update removes them again.
 
 ## 3. Copy the config folder
 
-Connect by SSH and run:
+SSH is off by default. Open `http://<printer-ip>/firmware-config` in a
+browser and turn on *SSH access*. Then connect with
+`ssh root@<printer-ip>` (the login is in the [SSH guide of the Extended
+Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/develop/docs/ssh_access.md))
+and run:
 
 ```bash
 cd /home/lava/printer_data/config/extended/klipper
@@ -119,7 +126,7 @@ Mark the filament at the lane motor and push it by hand.
 | `staged_offset` | stop this far behind (+) or before (−) that sensor. It must not block the Y-merge |
 | `load_distance` | from the staging point to the sensor in the toolhead |
 | `toolhead_offset` | go on this far behind the toolhead sensor, up to the gears |
-| `unload_distance` (materials) | from the gears back behind the Y-merge |
+| `unload_distance` (materials) | from the gears back until the filament is out of them. The lane motor pulls it the rest of the way. Lane on a U1 feeder: back behind the Y-merge, the feeder can not pull |
 
 During a print the U1 plans motor steps about 2 seconds ahead. A motor can
 pass a sensor by up to `seek_speed × 2.5 s` before it comes back. With
@@ -151,7 +158,7 @@ across restarts. `PARALLEL_STATUS` shows what it knows.
 |---|---|
 | AFC or Happy Hare | nothing. Load and unload as always. Klipper Parallel reads the state from them |
 | One spool per toolhead | nothing, the lane has `initial_state: loaded` |
-| Own lane motors | **once** after the installation, tell it which lane is in the toolhead. Nobody else knows it |
+| Several lanes per toolhead with own motors or U1 feeders | **once** after the installation, if a toolhead already has filament: tell which lane it is. Nobody else knows it |
 
 ```gcode
 PARALLEL_LANE_SET LANE=a0 STATE=loaded
@@ -160,6 +167,23 @@ PARALLEL_LANE_SET LANE=a0 STATE=loaded
 All other lanes start as `parked`. You never need this command for a normal
 filament change. Use it only if the state is wrong, for example after you
 pulled a filament out by hand or after a jam.
+
+### Change a spool
+
+**AFC, Happy Hare:** as always, with their commands or buttons. During a
+pause, first move the lane back if `PARALLEL_STATUS` shows it as `staged`:
+`PARALLEL_LANE_PARK LANE=gate1 WAIT=1`. At the end of a print this happens by
+itself.
+
+**Own lane motors:**
+
+1. `PARALLEL_STATUS`: is the lane `parked`? Then go on with step 3.
+2. It is `loaded`: load another lane of this toolhead, then the old one goes
+   back to its rest position. The toolhead has to be parked:
+   `PARALLEL_HEAD_PREPARE HEAD=extruder LANE=b0 WAIT=1`. It is `staged`:
+   `PARALLEL_LANE_PARK LANE=a0 WAIT=1`.
+3. Pull the old filament out and push the new one in, up to the rest
+   position. You do not have to tell the printer.
 
 ## 6. Print start, end and cancel
 
@@ -208,7 +232,7 @@ starts without filament and ends with a
 | Klipper does not start | the message names the section and option. To start without Klipper Parallel, move `parallel.cfg` out of `extended/klipper/` |
 | `lane ... is in error state` | find the cause, move the filament to its rest position, then `PARALLEL_LANE_SET LANE=... STATE=parked` |
 | Toolhead 1 is picked up, cut and loaded during the change | it was parked uncut. The plan is missing: slicer script with `--replace-t`? |
-| Every change is slow | the header of the sliced file says how many changes are toolhead swaps. Put colours that follow each other on different toolheads |
+| Every change is slow | the header of the processed file says how many changes are toolhead swaps (needs `--printer-cfg`, see [OrcaSlicer](Parallel_Slicer.md#1-turn-on-the-script)). Put colours that follow each other on different toolheads |
 | The swap waits for heat | increase `preheat_time` |
 | A T number uses the wrong lane | `tools:` in the lane, or `PARALLEL_MAP T=4 LANE=b0` for one print |
 

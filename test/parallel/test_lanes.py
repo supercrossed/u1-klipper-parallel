@@ -134,6 +134,46 @@ class InterlockTest(unittest.TestCase):
         self.assertEqual(printer.activations, [])
         self.assertIsNone(mgr.current_tool)
 
+class ScriptPrepareTest(unittest.TestCase):
+    # The slicer script with --lookahead 2 sends PARALLEL_PREPARE for the
+    # next two T numbers, also if both use the same parked toolhead
+    def build(self):
+        heads = [(h, {}) for h in ('extruder', 'extruder1', 'extruder2')]
+        lanes = [('a0', 'extruder', [0], 'loaded', {}),
+                 ('a1', 'extruder1', [1], 'loaded', {}),
+                 ('b1', 'extruder1', [5], 'parked', {}),
+                 ('a2', 'extruder2', [2], 'loaded', {})]
+        return sim.build(heads, lanes, {
+            'change_gcode': 'ACTIVATE_EXTRUDER EXTRUDER={{params.EXTRUDER}}'})
+    def test_needed_lane_stays_loaded(self):
+        printer, mgr, path, bgs = self.build()
+        head = mgr.heads['extruder1']
+        def main(p):
+            mgr.cmd_PARALLEL_SET_SEQUENCE(Gcmd(SEQ='0,2,1,0,5', PREPARE=0))
+            for tool, following in ((0, (2, 1)), (2, (1, 5))):
+                mgr.change_tool(tool)
+                for t in following:
+                    mgr.cmd_PARALLEL_PREPARE(Gcmd(T=t))
+                sim.sleep(p, 200.)
+            self.assertEqual(head.loaded_lane.name, 'a1')
+            mgr.change_tool(1)
+            mgr.change_tool(0)
+            mgr.cmd_PARALLEL_PREPARE(Gcmd(T=5))
+            sim.sleep(p, 200.)
+            self.assertEqual(head.loaded_lane.name, 'b1')
+            mgr.change_tool(5)
+        sim.run(printer, main, timeout=3000.)
+        self.assertEqual((mgr.ops_failed, mgr.changes_inline), (0, 0))
+    def test_by_hand(self):
+        # WAIT=1 / NOW=1: the user wants exactly this lane
+        printer, mgr, path, bgs = self.build()
+        def main(p):
+            mgr.cmd_PARALLEL_SET_SEQUENCE(Gcmd(SEQ='0,1', PREPARE=0))
+            mgr.change_tool(0)
+            mgr.cmd_PARALLEL_PREPARE(Gcmd(T=5, WAIT=1))
+            self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
+        sim.run(printer, main)
+
 class SeekTest(unittest.TestCase):
     def test_sensor_is_reached_slowly(self):
         # Also with a seek_extra larger than seek_window (the default)

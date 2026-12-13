@@ -1369,10 +1369,21 @@ class ParallelLanes(object):
             return lane.op
         return self.start_op(lane, "stage %s" % (lane.name,),
                              self._proc_stage, lane)
-    def prepare(self, tool, defer=True):
+    def _needed_first(self, head):
+        """Lane that the plan needs next in this head, or None."""
+        for t in self.next_tools():
+            lane = self.tool_map.get(t)
+            if lane is not None and lane.head is head:
+                return lane
+        return None
+    def prepare(self, tool, defer=True, follow_plan=True):
         """Best background preparation for 'tool'."""
         lane = self.lane_for_tool(tool)
         head = lane.head
+        if follow_plan and self._needed_first(head) not in (None, lane):
+            # The slicer script may ask for more than one lane of a head.
+            # Do not throw out the lane that is printed before this one.
+            return None
         if defer and self.materials.defer(tool, lane):
             return None         # started later (preload_lead_time)
         if lane.compat is not None and not lane.is_busy():
@@ -1728,7 +1739,7 @@ class ParallelLanes(object):
         tool = self._get_tool(gcmd)
         self._release_parked_heads()
         now = gcmd.get_int('NOW', 0) or gcmd.get_int('WAIT', 0)
-        op = self.prepare(tool, defer=not now)
+        op = self.prepare(tool, defer=not now, follow_plan=not now)
         if op is not None and gcmd.get_int('WAIT', 0) and self.can_pause:
             op.wait(gcmd.get_float('TIMEOUT', self.wait_timeout))
     def cmd_PARALLEL_WAIT(self, gcmd):

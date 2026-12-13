@@ -94,7 +94,7 @@ NAME is usually the extruder section name.
 | `runout_sensor` | U1: same object | filament sensor object muted during background work on the parked toolhead |
 | `idle_unload` | retract | how to empty a parked toolhead that holds another lane, see below |
 | `idle_unload_temp` | 220 | heat to this before a `retract` unload (0 = cold) |
-| `idle_unload_distance` | 60 | toolhead extruder retract (mm). Must clear the merge |
+| `idle_unload_distance` | 60 | how far the extruder pulls the filament back (mm). It has to leave the gears. Lane on a U1 feeder: it has to leave the Y-merge |
 | `idle_unload_speed` | 15 | retract speed (mm/s) |
 | `idle_load_temp` | 0 | heat to this before the grip (0 = no heating) |
 | `grip_distance` | 20 | lane + extruder combined push after the toolhead sensor |

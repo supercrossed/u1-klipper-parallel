@@ -150,7 +150,8 @@ Then look at the cube:
 
 After the print, toolhead 1 still holds the last colour (T6). The next cube
 would need a slow change at its first T1. Cut now, so the EMU can take the
-filament back while the next print runs. With toolhead 1 picked up and hot:
+filament back while the next print runs. With the axes homed and toolhead 1
+picked up and hot:
 
 ```gcode
 PARALLEL_CUT

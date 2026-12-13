@@ -64,7 +64,7 @@ purge_length: 70
 | `standby_temp` | temperature while the toolhead waits | it oozes: lower. Preheating takes too long: higher |
 | `preheat_time` | seconds before the swap to start heating | the swap waits for the heater: more. It oozes before the swap: less |
 | `preload_lead_time` | load at most this many seconds before the swap, 0 = as early as possible | soft or moisture sensitive filament |
-| `unload_distance` | how far the extruder pulls the old filament back | has to clear the Y-merge |
+| `unload_distance` | how far the extruder pulls the old filament back | it stays in the gears: more. Lane on a U1 feeder: it has to leave the Y-merge |
 | `unload_speed` | speed for it (mm/s) | soft filament: slower |
 | `grip_distance` | how far it is pushed behind the toolhead sensor | it is not caught by the gears: more |
 | `grip_speed` | speed for it (mm/s) | soft filament: slower |

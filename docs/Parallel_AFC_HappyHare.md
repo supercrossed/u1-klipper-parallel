@@ -47,8 +47,9 @@ See
 
 ### 1. Install
 
-* Flash the image with AFC (`U1_extended-afc-parallel_...`) and turn on
-  *AFC-Klipper-Add-On* in the firmware settings page.
+* Flash the image with AFC (`U1_extended-afc-parallel_...`). Open
+  `http://<printer-ip>/firmware-config` and turn on *Enable
+  AFC-Klipper-Add-On Plugin* under *Snapmaker Components*.
 * Set AFC up with the [AFC guide for the
   U1](https://afcproject.dev/initial-startup/01-overview.html#snapmaker-u1)
   until `T0`, `T1` and so on work without Klipper Parallel.
@@ -100,8 +101,10 @@ toolhead.
   loaded there.
 * Filament types and temperatures come from AFC if the slicer does not send
   them.
-* Before you eject a spool with AFC, move its lane back:
-  `PARALLEL_LANE_PARK LANE=lane5 WAIT=1`.
+* Load and eject spools with AFC as always. Only during a pause: if
+  `PARALLEL_STATUS` shows the lane as `staged`, move it back first with
+  `PARALLEL_LANE_PARK LANE=lane5 WAIT=1`. At the end of a print this happens
+  by itself.
 * Use either `PARALLEL_TOOL_CHANGE` or AFC's `T` commands in one print, not
   both.
 
@@ -121,16 +124,17 @@ you have to install it on the printer yourself.
 
 ### 2. Happy Hare files to check (`config/mmu/`)
 
-Names are for Happy Hare 4. "unit0" is the name of your unit.
+Names are for Happy Hare 4. "unit0" is the name of your unit. Happy Hare
+writes two files for every unit.
 
 | File | Look for | What to do |
 |---|---|---|
-| `mmu_hardware.cfg` | `extruder_name` in `[mmu_unit unit0]` | **change it** if the MMU is not on the first toolhead: `extruder1` for toolhead 1 |
+| `base/mmu_hardware_unit0.cfg` | `extruder_name` in `[mmu_unit unit0]` | **change it** if the MMU is not on the first toolhead: `extruder1` for toolhead 1 |
 | | `[mmu_stepper unit0_gear]`, `[mmu_stepper unit0_gear_1]`, ... | use the names for `lease_stepper`. The first one has no number |
 | | `mmu_exit_switch_pin_<n>` or `mmu_shared_exit_switch_pin` | tells you which `staged_sensor` you have |
-| `mmu_parameters.cfg` | `gate_homing_endstop` | the sensor Happy Hare homes to, use the same one |
+| `base/mmu_parameters_unit0.cfg` | `gate_homing_endstop` | the sensor Happy Hare homes to, use the same one |
 | | `gate_parking_distance` | helps with `staged_distance` |
-| `mmu_macro_vars.cfg` | `[gcode_macro _MMU_CUT_TIP_VARS]` | only with a cutter in the toolhead, see below |
+| `base/mmu_macro_vars.cfg` | `[gcode_macro _MMU_CUT_TIP_VARS]` | only with a cutter in the toolhead, see below |
 
 ### 3. Klipper Parallel files
 
@@ -206,7 +210,7 @@ The cut itself is your macro. Klipper is not changed for it.
 
 ### Settings
 
-1. `mmu_hardware.cfg`: `extruder_name: extruder1` in `[mmu_unit unit0]`
+1. `mmu_hardware_unit0.cfg`: `extruder_name: extruder1` in `[mmu_unit unit0]`
 2. `parallel.cfg`: choose `lanes/u1-emu.cfg`, set the distances there
 3. `user/variables.cfg`:
 
@@ -238,12 +242,38 @@ The cut itself is your macro. Klipper is not changed for it.
 6. Slicer script **with** `--replace-t`, see
    [OrcaSlicer](Parallel_Slicer.md).
 
+### The MMU is on another toolhead
+
+The example has the MMU on toolhead 1. For toolhead 2, with single spools on
+toolheads 0, 1 and 3, change:
+
+| File | Change |
+|---|---|
+| `mmu_hardware_unit0.cfg` | `extruder_name: extruder2` |
+| `lanes/u1-emu.cfg`, `gate0` to `gate3` | `head: extruder2`, and `tools: 2` in `gate0`. `gate1` to `gate3` keep T4, T5 and T6 |
+| `lanes/u1-emu.cfg`, the spools | replace `[parallel_lane spool2]` by the block below |
+| `user/variables.cfg` | `[parallel_head extruder2]` with `idle_unload: cut` |
+| `user/hooks.cfg` | `params.HEAD == "extruder2"` |
+
+```ini
+[parallel_lane spool1]
+head: extruder1
+tools: 1
+driver: u1_feeder
+feeder: left
+channel: 0
+initial_state: loaded
+```
+
+The feeders of the other toolheads: toolhead 0 is `left`, channel 1. Toolhead
+2 is `right`, channel 0. Toolhead 3 is `right`, channel 1.
+
 ### Test the cut
 
-With toolhead 1 picked up, the axes homed, and filament in it:
+With the toolhead of the MMU picked up, the axes homed, and filament in it:
 
 ```gcode
-M104 S220              ; some cutters need a hot nozzle for the retract
+M109 S220              ; some cutters need a hot nozzle for the retract
 PARALLEL_CUT           ; cuts now
 PARALLEL_STATUS        ; shows "loaded=gate0 (cut)"
 ```

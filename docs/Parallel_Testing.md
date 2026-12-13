@@ -30,7 +30,8 @@ example `config/parallel/examples/manual-stepper.cfg`.
 
 ## 3. The extruder of a parked toolhead (no MMU needed)
 
-1. Start a print with the first toolhead. Heat a parked one: `M104 T1 S220`.
+1. Start a print with the first toolhead. Heat a parked one:
+   `SET_HEATER_TEMPERATURE HEATER=extruder1 TARGET=220`.
 2. During the print:
    `BG_EXTRUDER_MOVE EXTRUDER=extruder1 DISTANCE=5 SPEED=2`. The extruder
    of toolhead 1 turns for 2.5 seconds, the print goes on. A bit of filament
@@ -57,7 +58,8 @@ With AFC or Happy Hare this needs `tool_changes: parallel`. In the
 `u1-steppers.cfg`.
 
 1. Park all toolheads. Toolhead 1 has the filament of lane `a1`, lane `b1` is
-   parked. T5 is lane `b1`.
+   parked. `PARALLEL_STATUS` has to show the same
+   ([U1 setup](Parallel_U1_Setup.md#5-check-what-is-loaded)). T5 is lane `b1`.
 2. `PARALLEL_TEST_PREPARE T=5 MATERIAL=PLA TEMP=220`. Watch: heat, pull the
    old filament out, park `a1`, bring `b1` to the toolhead, push it into the
    gears, cool down.

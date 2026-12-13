@@ -158,6 +158,10 @@ parked, and its runout monitoring is off during that time.
   unloaded: `FrameworkCompat._mirror` copies it every second.
   `lane.framework_loaded` tells an unload by the framework from "unloaded"
   that we told Happy Hare ourselves.
+* `prepare()` follows the plan: it never throws out the lane that a toolhead
+  prints next. The slicer script may ask for a later one
+  (`ScriptPrepareTest`).
+* Happy Hare 4 names its files per unit: `mmu/base/mmu_hardware_unit0.cfg`.
 * Python 3 (U1 uses 3.x); match upstream Klipper style (4 spaces, 80 cols).
 
 ## How to test

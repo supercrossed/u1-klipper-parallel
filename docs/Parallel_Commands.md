@@ -31,10 +31,10 @@ See [Move a motor mid-print](Parallel_Motion.md) for examples.
 | Command | What it does |
 |---|---|
 | `PARALLEL_TOOL_CHANGE T=<number>` | change to this filament (lane and toolhead), see [How it works](Parallel_Operations.md#preloading-parallel_lanes) |
-| `PARALLEL_PREPARE T=<number> [NOW=0] [WAIT=0] [TIMEOUT=]` | preload the lane of this T number. With `preload_lead_time` it waits for the right moment, `NOW=1` starts at once. Other name: `PRELOAD_TOOL` |
+| `PARALLEL_PREPARE T=<number> [NOW=0] [WAIT=0] [TIMEOUT=]` | preload the lane of this T number. With `preload_lead_time` it waits for the right moment, `NOW=1` starts at once. If the plan needs another lane in this toolhead first, nothing happens, except with `NOW=1` or `WAIT=1`. Other name: `PRELOAD_TOOL` |
 | `PARALLEL_SET_SEQUENCE SEQ=<0,4,1,...> [PREPARE=1]` | all tool changes of the print. The slicer script writes it |
 | `PARALLEL_CUT` | cut the filament in the active toolhead now (runs `leave_gcode`). The toolhead can then be unloaded cold while it is parked. Normally this happens by itself, see `idle_unload: cut` |
-| `PARALLEL_SYNC_MMU` | tell AFC / Happy Hare what is loaded. The print end and cancel macros call it |
+| `PARALLEL_SYNC_MMU` | tell Happy Hare what is loaded (AFC is always told at once). The print end and cancel macros call it |
 | `PARALLEL_WAIT [T=\|LANE=\|HEAD=] [TIMEOUT=]` | wait for one T number, lane or toolhead, or for all |
 | `PARALLEL_CANCEL` | stop all lanes and forget the plan |
 | `PARALLEL_CANCEL PLAN=1` | only forget the plan, running work is finished |

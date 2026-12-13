@@ -19,6 +19,9 @@ lane motors, is the worked example in this repository.
 
 > **Experimental.** Tested in simulation and in real Klipper batch mode, but
 > **not yet on a real U1**. Follow the [test plan](docs/Parallel_Testing.md).
+>
+> **Download for the U1:**
+> [firmware images](https://github.com/supercrossed/u1-klipper-parallel/releases)
 
 ## About: what happens during a print
 
@@ -78,8 +81,9 @@ not have to be flashed again. Then read
 
 **Snapmaker U1:**
 
-1. Get the firmware image: **Actions → U1 firmware → Run workflow**, then
-   download the result. Flash it from a USB stick.
+1. Download the firmware image from the
+   [Releases page](https://github.com/supercrossed/u1-klipper-parallel/releases)
+   and flash it from a USB stick.
 2. Copy the folder [`config/parallel`](config/parallel) to the printer and
    choose your lane layout.
 3. Change the machine G-code in OrcaSlicer.
