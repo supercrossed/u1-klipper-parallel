@@ -338,7 +338,8 @@ class FakePrinter(object):
             pm.leases = {}
             pm.lease_by_stepper = {}
             pm.manual_steppers = {}
-            pm.manual_owner = {}
+            pm.is_ready = False
+            pm.quiet_steppers = []
             pm._orig_set_extruder = None
             pm.backend.register_hook(pm._step_gen_hook)
             self.objects[name] = pm

@@ -43,6 +43,7 @@ class FakeManual(object):
                            self.rail.get_commanded_position()))
 
 class ManualTest(unittest.TestCase):
+    MAINLINE = False    # older Klipper (U1): the trapq is swapped
     def build(self, names=('ms',)):
         printer, mgr, path, bgs = two_heads()
         ms = FakeManual(names)
@@ -51,7 +52,14 @@ class ManualTest(unittest.TestCase):
         printer.objects['manual_stepper ms'] = ms
         fm = printer.objects['force_move'] = type('F', (), {})()
         fm.steppers = {'ms': ms.steppers[0]}
+        if self.MAINLINE:
+            ms.trapq = object()
+            ms.commanded_pos = 0.
+            for s in ms.steppers:
+                s.tq = ms.trapq
+        mgr.pm.backend.is_mainline = self.MAINLINE
         parallel_manual.setup(mgr.pm)
+        mgr.pm.backend.is_mainline = True
         bg = mgr.pm.manual_steppers['ms']
         for s in ms.steppers:
             s.movers[id(bg.mover.trapq)] = bg.mover
@@ -68,13 +76,14 @@ class ManualTest(unittest.TestCase):
             self.send(p, BG=1, MOVE=60)
             self.send(p, BG=1, MOVE=20)
             self.assertEqual(p.reactor.monotonic(), t0)     # never blocks
-            self.assertNotEqual(ms.steppers[0].tq, 'owner_tq')
+            self.assertEqual(ms.steppers[0].tq, bg.mover.trapq)
+            self.assertTrue(bg.active)
             sim.sleep(p, 5.)
         sim.run(printer, main)
-        self.assertEqual(ms.steppers[0].tq, 'owner_tq')
+        self.assertEqual(ms.steppers[0].tq, ms.trapq)
         self.assertAlmostEqual(ms.rail.get_commanded_position(), 20.)
         self.assertEqual(ms.stock, [])
-        self.assertEqual(pm.manual_owner, {})
+        self.assertFalse(bg.active)
     def test_all_steppers_of_a_rail(self):
         printer, pm, ms, bg = self.build(('ms', 'ms1'))
         def main(p):
@@ -83,7 +92,7 @@ class ManualTest(unittest.TestCase):
         sim.run(printer, main)
         for s in ms.steppers:
             self.assertAlmostEqual(s.get_commanded_position(), 30.)
-            self.assertEqual(s.tq, 'owner_tq')
+            self.assertEqual(s.tq, ms.trapq)
     def test_stock_command_waits(self):
         printer, pm, ms, bg = self.build()
         def main(p):
@@ -91,20 +100,20 @@ class ManualTest(unittest.TestCase):
             self.send(p, MOVE=0)
         sim.run(printer, main)
         params, tq, pos = ms.stock[0]
-        self.assertEqual(tq, 'owner_tq')
+        self.assertEqual(tq, ms.trapq)
         self.assertAlmostEqual(pos, 100.)
         self.assertGreater(ms.next_cmd_time, 2.)
     def test_waits_for_a_running_stock_move(self):
         # MANUAL_STEPPER SYNC=0 returns while the motor is still moving
         printer, pm, ms, bg = self.build()
-        ms.next_cmd_time = 8.
         starts = []
         def main(p):
+            busy = ms.next_cmd_time = p.reactor.monotonic() + 8.
             self.send(p, BG=1, MOVE=10)
-            starts.append(bg.mover.active.start_time)
+            starts.append(bg.mover.active.start_time - busy)
             sim.sleep(p, 12.)
         sim.run(printer, main)
-        self.assertGreaterEqual(starts[0], 8.)
+        self.assertGreaterEqual(starts[0], 0.)
     def test_stop(self):
         printer, pm, ms, bg = self.build()
         def main(p):
@@ -142,6 +151,34 @@ class ManualTest(unittest.TestCase):
             with self.assertRaisesRegex(sim.CommandError, 'G-Code axis'):
                 self.send(p, BG=1, MOVE=5)
         sim.run(printer, main)
+
+class ManualTestMainline(ManualTest):
+    MAINLINE = True     # current Klipper: shared trapq, commanded_pos
+    def test_position_of_the_stock_code(self):
+        printer, pm, ms, bg = self.build()
+        def main(p):
+            self.send(p, BG=1, MOVE=100, WAIT=1)
+            self.send(p, MOVE=0)
+            self.assertAlmostEqual(ms.commanded_pos, 100.)
+            self.send(p, BG=1, SET_POSITION=7)
+            self.assertAlmostEqual(ms.commanded_pos, 7.)
+            self.send(p, BG=1, MOVE=9, WAIT=1)
+            sim.sleep(p, 1.)
+            self.assertAlmostEqual(ms.commanded_pos, 9.)
+        sim.run(printer, main)
+    def test_start_behind_unsent_stock_steps(self):
+        # The stepper itself is still at 0, the stock move ends at 40
+        printer, pm, ms, bg = self.build()
+        def main(p):
+            busy = ms.next_cmd_time = p.reactor.monotonic() + 8.
+            ms.commanded_pos = 40.
+            self.assertTrue(bg.stock_steps_due())
+            self.send(p, BG=1, MOVE=50)
+            self.assertAlmostEqual(bg.mover.active.start_pos, 40.)
+            self.assertGreaterEqual(bg.mover.active.start_time, busy)
+            sim.sleep(p, 12.)
+        sim.run(printer, main)
+        self.assertAlmostEqual(ms.commanded_pos, 50.)
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.ERROR)

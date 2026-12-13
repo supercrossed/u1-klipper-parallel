@@ -1,16 +1,37 @@
-# Klipper Parallel for Snapmaker U1
+# Klipper Parallel v0.1.0-alpha
 
-Snapmaker U1 firmware image: **paxx12 SnapmakerU1 Extended Firmware** +
-**Klipper Parallel** (`extended-supercrossed` profile).
+First public version. **Early alpha: tested in simulation and in real Klipper
+batch mode, not yet on a real Snapmaker U1.** Use it only if you are ready to
+stop the printer by hand, and follow `docs/Parallel_Testing.md` step by step
+before you print.
 
-* No-flush background motion for auxiliary steppers (lanes, parked head
-  extruders)
-* Background preparation of parked heads from the slicer's tool plan, so
-  tool changes become pure head swaps
-* Lane staging for same-head changes; AFC and Happy Hare staging credit
-* Virtual G1 axes, lane coprocessor (ESP32/RP2040 or a second Klipper)
-* Slicer / Moonraker post-processor
+## What is in it
 
-**Experimental.** Read `docs/Parallel_U1_Setup.md` and follow
-`docs/Parallel_Testing.md` before printing. Flash via USB: Settings → About
-→ Firmware Version → Local Update.
+* Move any `[manual_stepper]` during a print with
+  `MANUAL_STEPPER ... BG=1`. The print head does not stop.
+* `[background_stepper]` for motors that only work in the background, with
+  stops at a sensor
+* Preload filament into a parked toolhead while another head prints
+* Temperatures, preheat time, distances and purge for every filament type
+* Lane layouts for own lane motors, the U1 feeders, AFC-Klipper-Add-On and
+  Happy Hare 4 (Happy Hare is experimental)
+* Background motion also works on other printers with current Klipper
+  (`scripts/install_parallel.sh`)
+* A script that reads the tool changes and temperatures from the OrcaSlicer
+  file, on the PC or on the printer
+
+## Which file to download
+
+| File | For |
+|---|---|
+| `U1_extended-parallel_..._upgrade.bin` | U1 without AFC |
+| `U1_extended-afc-parallel_..._upgrade.bin` | U1 with AFC-Klipper-Add-On |
+
+Both are based on the paxx12 SnapmakerU1 Extended Firmware. Compare the
+`.sha256` file before flashing. To flash: FAT32 USB stick, then *Settings →
+About → Firmware Version → Local Update*. Flash the official image the same
+way to go back.
+
+Setup guide: `docs/Parallel_U1_Setup.md`
+
+Custom firmware is used at your own risk.

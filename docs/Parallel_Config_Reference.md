@@ -1,12 +1,13 @@
-# Klipper Parallel - configuration reference
+# Config options
 
 Every option, with its default. Sections can live in any included file.
 
 ## [parallel_motion]
 
 The background motion engine. It is loaded automatically by the sections
-below and has no options. It provides `BG_EXTRUDER_MOVE` and
-`PARALLEL_MOTION_STATUS`.
+below and has no options. It provides `BG_EXTRUDER_MOVE`,
+`PARALLEL_MOTION_STATUS` and the `BG=1` parameter of every
+`[manual_stepper]`.
 
 ## [background_stepper NAME]
 
@@ -33,7 +34,7 @@ Exactly one source:
 | Option | Description |
 |---|---|
 | `pin` | MCU pin (`^PA1`, `!mmu:gpio20`) |
-| `switch_sensor` | an existing filament sensor object, eg `filament_switch_sensor foo`, `filament_motion_sensor e0_filament`, Happy Hare `filament_switch_sensor mmu_gear_1` |
+| `switch_sensor` | an existing filament sensor object, eg `filament_switch_sensor foo`, `filament_motion_sensor e0_filament`, Happy Hare `filament_switch_sensor mmu_exit_1` |
 | `object_attr` | `<object name>:<attribute>` polled, eg `AFC_hub Turtle_1:state` |
 
 | Option | Default | Description |
@@ -46,16 +47,16 @@ section name, or one of these:
 
 * `switch:<object>` (filament sensor wrapper)
 * `attr:<object>:<attribute>`
-* `copro:<coprocessor>:<index or remote sensor>`
 * prefix `!` to invert, eg `!switch:filament_switch_sensor foo`
 
 ## [parallel_lanes]
 
 | Option | Default | Description |
 |---|---|---|
-| `change_gcode` | `T{params.HEAD_INDEX} A0` | physical head change template. Params: `HEAD`, `HEAD_INDEX`, `EXTRUDER`, `LANE` |
-| `arrival_gcode` | – | after a head change (params as above) |
-| `unload_gcode` | – | same-head change: unload the ACTIVE head (tip form / cut / retract). Params add `OLD_LANE` |
+| `tool_changes` | framework | who changes the tools of AFC and Happy Hare lanes: `framework` (AFC / Happy Hare, the lanes are only staged) or `parallel`. See [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
+| `change_gcode` | `T{params.HEAD_INDEX} A0` | swaps the head. The files in `config/parallel` use the `PICK_EXTRUDER` commands of the U1 instead, because AFC takes over the `T` commands |
+| `arrival_gcode` | – | after a head change |
+| `unload_gcode` | – | same-head change: unload the ACTIVE head (tip form / cut / retract) |
 | `load_gcode` | – | same-head change: after the new lane reached the toolhead sensor |
 | `error_gcode` | – | runs (between print commands) when a background operation fails. Params: `OP`, `ERROR` |
 | `auto_prepare` | True | after every change, prepare the next tool of each head from the sequence |
@@ -63,6 +64,22 @@ section name, or one of these:
 | `stage_same_head` | True | pre-stage the next lane of the active head |
 | `wait_timeout` | 240 | max seconds a tool change waits for a preparation |
 | `verbose` | False | echo every state change to the console |
+| `sync_framework` | True | tell AFC which lane is loaded after Klipper Parallel loaded a head |
+| `sync_u1_tool_map` | True | U1: `M104 T5` heats the head that tool 5 uses |
+| `state_file` | U1: a file in its config folder, others: not saved | file for the lane states, so they survive a restart. `none` = do not save |
+
+**Parameters of the G-Code templates** (`change_gcode`, `arrival_gcode`,
+`unload_gcode`, `load_gcode`): `params.TOOL`, `HEAD`, `HEAD_INDEX`,
+`EXTRUDER`, `LANE`, `OLD_LANE`, `NEW_LANE`, `MATERIAL`, `TEMP`,
+`OLD_MATERIAL`, `OLD_TEMP`, `PURGE_TEMP`, `LOAD_TEMP`, `UNLOAD_TEMP`,
+`UNLOAD_DISTANCE`, `GRIP_DISTANCE`, `PURGE_LENGTH`, `PURGE_SPEED`. They are
+explained in [Materials](Parallel_Materials.md#your-own-g-code).
+`{rawparams}` hands all of them on to a macro:
+
+```ini
+arrival_gcode:
+    MY_ARRIVAL_MACRO {rawparams}
+```
 
 ## [parallel_head NAME]
 
@@ -92,9 +109,12 @@ NAME is usually the extruder section name.
 |---|---|---|
 | `head` | required | `parallel_head` name |
 | `tools` | – | comma list of slicer tools served by this lane |
-| `driver` | stepper | `stepper`, `lease`, `afc`, `happy_hare`, `u1_feeder`, `coprocessor`, `remote` |
+| `driver` | stepper | `stepper`, `lease`, `afc`, `happy_hare`, `u1_feeder` |
+| `material` | – | filament type, if neither the slicer nor AFC / Happy Hare tells it |
+| `stage_only` | AFC, Happy Hare: set by `tool_changes`, others: False | only stage this lane, never load a head with it |
 | `speed` / `accel` | 60 / 600 | lane move speed / accel |
 | `seek_speed` / `seek_window` | 10 / 40 | slow sensor approach |
+| `load_seek_speed` | `seek_speed` | slow approach to the toolhead sensor |
 | `seek_extra` | 60 | extra travel allowed past the nominal distance when seeking |
 | `gate_sensor` | – | filament present at the lane gate |
 | `staged_sensor` | – | sensor at the staging point (before the merge) |
@@ -106,7 +126,8 @@ NAME is usually the extruder section name.
 | `park_extra` | 0 | extra retract when parking |
 | `retries` / `retry_backoff` | 2 / 20 | staging retries and back-off distance |
 | `sync_when_loaded` | False | sync a `stepper` lane to its head extruder while that head prints |
-| `initial_state` | parked | `empty` / `parked` / `staged` / `loaded` at startup |
+| `release_when_loaded` | True | motor off after loading, so the extruder can pull the filament freely |
+| `initial_state` | parked | `empty` / `parked` / `staged` / `loaded` at startup, if no state was saved |
 | `on_loaded_gcode` | – | runs (queued) when a background op loaded this lane into its head. Params: `LANE`, `HEAD`, `EXTRUDER`, `STATE`, `AFC_LANE`, `HH_GATE` |
 | `on_unloaded_gcode` | – | runs (queued) when a background op removed it from its head |
 
@@ -119,16 +140,16 @@ Driver-specific options:
 | `afc` | `afc_lane:` (default NAME); `lease_stepper:` (default `AFC_stepper <afc_lane>`) |
 | `happy_hare` | `hh_gate:` gate number; `lease_stepper:` eg `mmu_stepper mmu0_gear_1` |
 | `u1_feeder` | `feeder:` `left`/`right`; `channel:` 0 (ch1) / 1 (ch2); `mm_per_second:` 30; `power:` 1.0 |
-| `coprocessor` | `coprocessor:` name; `channel:` firmware channel |
-| `remote` | `coprocessor:` (klippy_uds); `remote_stepper:` remote background_stepper |
 
-## [lane_coprocessor NAME]
+## [parallel_material NAME]
 
-| Option | Default | Description |
-|---|---|---|
-| `transport` | serial | `serial` (firmware) or `klippy_uds` (second Klipper) |
-| `serial` / `baud` | – / 115200 | serial device for `serial` |
-| `uds` | – | API socket path of the second Klipper for `klippy_uds` |
+Values for one filament type. Every option is optional. Missing values come
+from `[parallel_material default]`, then from the head. What they do and
+when to change them: [Materials](Parallel_Materials.md#options).
+
+`aliases`, `print_temp`, `load_temp`, `unload_temp`, `standby_temp`,
+`preheat_time`, `preload_lead_time`, `unload_distance`, `unload_speed`,
+`grip_distance`, `grip_speed`, `purge_length`, `purge_speed`
 
 ## Moonraker: [parallel_preload]
 

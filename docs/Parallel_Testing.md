@@ -1,88 +1,95 @@
-# Hardware test plan (U1)
+# Test plan for a real printer
 
-Work through these in order. Each step builds on the previous one. Keep a
-hand near the screen's stop button for the first motion tests. Report
-results with `PARALLEL_STATUS`, `PARALLEL_MOTION_STATUS` and
-`klippy.log` (Fluidd → Logs).
+Klipper Parallel has not run on a real U1 yet. Please work through these
+steps in order. Every step uses only what was tested before. Stay next to
+the printer and keep a finger near the stop button.
 
-## 0. Software only (no hardware added)
+Step 1 works on every Klipper printer, the rest is written for the U1.
 
-1. Flash the image and boot. Fluidd should show Klipper `Ready`.
-2. Add only `u1-parallel.cfg` and `parallel-macros.cfg` (no lanes yet).
-   Restart.
-3. `PARALLEL_MOTION_STATUS` should report `backend=toolhead chunk=0.750s`.
-4. `PARALLEL_STATUS` should list 4 heads, with no lanes.
-5. Print a normal single-colour file. Behaviour should be identical to
-   before.
+## 1. Software only
 
-## 1. Stall-free parked-head extruder move (no add-on hardware)
+1. Install it and add `[parallel_motion]`, or on the U1 copy the config
+   folder and choose your lane layout ([U1 setup](Parallel_U1_Setup.md)).
+   Restart Klipper.
+2. `PARALLEL_MOTION_STATUS` answers. On the U1 it shows `backend=toolhead`,
+   with current Klipper `backend=motion_queuing`.
+3. U1: `PARALLEL_STATUS` lists four heads and your lanes.
+4. Print a normal file with one colour. It prints as before.
 
-Uses only stock U1 hardware. It proves background motion while printing.
+## 2. One motor during a print
 
-1. Heat a parked head (eg T1) to printing temperature: `M104 T1 S220`.
-2. Start a print with T0. During the print, run:
-   ```
-   BG_EXTRUDER_MOVE EXTRUDER=extruder1 DISTANCE=5 SPEED=2
-   ```
-   * **Expected**: no hesitation of the print head. The extruder of the
-     parked head 1 turns (5 mm, about 2.5 s). A little ooze into the dock
-     is normal.
-3. Run `BG_EXTRUDER_MOVE EXTRUDER=extruder1 DISTANCE=-5 SPEED=2` to
-   retract it again.
-4. Try `T1` while a long `BG_EXTRUDER_MOVE` (eg 20 mm at 1 mm/s) is
-   running on extruder1. The activation of extruder1 (the last step of the
-   U1 head swap) must wait until the move has finished (interlock), with no
-   errors and no `Internal error in stepcompress`.
+Any motor that can turn freely. Use a `[manual_stepper]` you have, or the
+example `config/parallel/examples/manual-stepper.cfg`.
 
-## 2. Add-on lane stepper alone
+1. Printer idle: `MANUAL_STEPPER STEPPER=<name> BG=1 MOVE=20 SPEED=10`.
+   Check the direction and the distance.
+2. During a print, at a long outer wall: the same command with `MOVE=200`.
+   **The head must not slow down**, and there must be no blob.
+3. To see the difference, send the same command without `BG=1`. Now the head
+   stops for a moment.
 
-1. Configure one `background_stepper` (no lanes yet).
-2. With no filament: `BG_STEPPER STEPPER=lane_b0 DISTANCE=50 SPEED=20`.
-   The motor turns. Check the direction (`dir_pin` inversion).
-3. During a print: `BG_STEPPER STEPPER=lane_b0 DISTANCE=500 SPEED=60`.
-   Expect no print hesitation.
-4. Sensor seek: put filament in front of the staged sensor:
-   `BG_STEPPER STEPPER=lane_b0 SEEK=300 SENSOR=b0_staged OFFSET=5 WAIT=1`.
-   The console reports `triggered` and the tip stops about 5 mm past the
-   sensor.
+## 3. The extruder of a parked head (no MMU needed)
 
-## 3. Staging
+1. Start a print with the first head. Heat a parked one: `M104 T1 S220`.
+2. During the print:
+   `BG_EXTRUDER_MOVE EXTRUDER=extruder1 DISTANCE=5 SPEED=2`. The extruder
+   of head 1 turns for 2.5 seconds, the print goes on. A bit of filament
+   comes out at the parking place.
+3. Pull it back: `DISTANCE=-5`.
+4. Printer idle: start a slow move, `DISTANCE=20 SPEED=1`, and send
+   `PICK_EXTRUDER1` at once. The printer may only use this head after the
+   move is done. There must be no error.
 
-1. Add the lanes. `PARALLEL_LANE_STAGE LANE=b0 WAIT=1` should give state
-   `staged`, with the tip just before the merge.
-2. `PARALLEL_LANE_PARK LANE=b0 WAIT=1` should give state `parked`.
-3. Repeat during a print. Expect no hesitation.
+## 4. One lane motor
 
-## 4. Background head preparation (the main feature)
+1. Without filament: `PARALLEL_LANE_STAGE LANE=b0`, then
+   `PARALLEL_CANCEL`. The motor turns in the right direction and stops.
+2. Set its state again: `PARALLEL_LANE_SET LANE=b0 STATE=parked`.
+3. With filament: `PARALLEL_LANE_STAGE LANE=b0 WAIT=1`. The tip stops at the
+   staging point, before the Y-merge. `PARALLEL_STATUS` shows `staged`.
+4. `PARALLEL_LANE_PARK LANE=b0 WAIT=1`. It shows `parked`.
+5. Repeat 3 and 4 without `WAIT=1` during a print.
 
-1. Head 1 holds lane a1, the print uses T0.
-2. `PARALLEL_HEAD_PREPARE HEAD=extruder1 LANE=b1`, then watch
-   `PARALLEL_STATUS`. Phases: `heat for unload → extruder retract → park a1
-   → stage → load to head → grip`. Expect no print hesitation, and no
-   runout pause.
-3. `PARALLEL_TOOL_CHANGE T=5` (lane b1) should be a pure head swap.
-   `PARALLEL_STATUS` shows `fast changes 1`.
+## 5. Preload a parked head
 
-## 5. Full print with the post-processor
+For AFC this needs `tool_changes: parallel`. With AFC or Happy Hare in the
+`framework` mode, go on with step 6.
 
-1. Slice a 4+ colour model and post-process it with
-   `--replace-t --lookahead 2`.
-2. Check the report in the file header (fast vs same-head swaps).
-3. Print. At the end, `PARALLEL_STATUS` shows the fast and inline counts,
-   and `ops_failed` should be 0.
+1. Park all heads. Head 1 has the filament of lane `a1`, lane `b1` is
+   parked. Tool 5 belongs to `b1`.
+2. `PARALLEL_TEST_PREPARE T=5 MATERIAL=PLA TEMP=220`. Watch: heat, pull the
+   old filament out, park `a1`, bring `b1` to the head, push it into the
+   gears, cool down.
+3. Tune the values, see [Materials](Parallel_Materials.md).
+4. Repeat it during a print with head 0: `PARALLEL_PREPARE T=5 NOW=1`. The
+   print goes on, and the U1 does not stop because of missing filament.
+5. After the print, with the axes homed: `PARALLEL_TOOL_CHANGE T=5`. It only
+   swaps the head and purges. `PARALLEL_STATUS` shows one fast change.
 
-## 6. Failure handling
+## 6. A complete print
 
-* Remove the filament of a lane, then prepare it. You should get `lane x:
-  no filament at gate` and the head must keep its old lane.
-* Block the staging path: after `retries`, the lane goes to `error` and
-  `error_gcode` runs.
-* `PARALLEL_CANCEL` during a preparation should stop the motors and
-  cancel the operation.
+1. Set up [OrcaSlicer](Parallel_Slicer.md) and slice a small model with two
+   colours on two heads.
+2. Read the report at the top of the G-Code file: how many changes are head
+   swaps?
+3. Print it. Then a model with four or more colours.
+4. At the end `PARALLEL_STATUS` shows the fast and the inline changes.
+
+## 7. When something fails
+
+* Take the filament out of a lane and prepare it. With a sensor at the lane,
+  the error is `no filament at gate` and the head keeps its old filament.
+  Without one, the lane goes to `error` after a few tries.
+* Cancel a print while a head is being prepared. All motors stop, the
+  heaters go off.
 
 ## What to send back
 
-* `PARALLEL_STATUS` before and after
-* `klippy.log` (search `parallel_`)
-* Any `fell behind` lines in `PARALLEL_MOTION_STATUS`. There should be
-  none. If you see any, include the log.
+Open an issue with
+
+* which step, and what happened instead
+* the output of `PARALLEL_STATUS` and `PARALLEL_MOTION_STATUS`
+* `klippy.log`
+
+`PARALLEL_MOTION_STATUS` must show `behind=0` for every motor. Anything
+else is worth a report, even if the print looks fine.

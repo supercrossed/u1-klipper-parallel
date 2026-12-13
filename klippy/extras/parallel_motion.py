@@ -774,6 +774,7 @@ class StepperLease(object):
         self.holders = []
         self._orig = {}
         self._install_guard()
+        pm.avoid_enable_stall(stepper)
     # Owner guard
     def _install_guard(self):
         st = self.stepper
@@ -819,10 +820,10 @@ class StepperLease(object):
         if self.active:
             return self.mover
         st = self.stepper
-        owner = self.pm.manual_owner.get(id(st))
-        if owner is not None:
-            # MANUAL_STEPPER ... BG=1 is moving this motor right now
-            owner.wait_release()
+        for ms in self.pm.manual_steppers.values():
+            # MANUAL_STEPPER is moving this motor right now
+            if st in ms.get_steppers():
+                ms.wait_release()
         self.saved_pos = st.get_commanded_position()
         self.saved_sk = self._call('set_stepper_kinematics', self.sk)
         self.saved_tq = self._call('set_trapq', self.mover.trapq)
@@ -899,7 +900,10 @@ class PrinterParallelMotion(object):
         self.leases = {}
         self.lease_by_stepper = {}
         self.manual_steppers = {}   # name -> ManualStepperBG
-        self.manual_owner = {}      # id(stepper) -> active ManualStepperBG
+        self.is_ready = False
+        self.quiet_steppers = []    # see avoid_enable_stall()
+        self.printer.register_event_handler("klippy:ready",
+                                            self._handle_ready)
         self.backend.register_hook(self._step_gen_hook)
         self.printer.register_event_handler("klippy:shutdown",
                                             self._handle_shutdown)
@@ -915,6 +919,40 @@ class PrinterParallelMotion(object):
         self._orig_set_extruder = None
     def register_mover(self, mover):
         self.movers.append(mover)
+    # The TMC driver code of Klipper stops the print head when a motor is
+    # switched on for the first time (toolhead.wait_moves()), to measure
+    # the phase of the driver.  Only endstop_phase and angle sensors use that
+    # value, so motors that move in the background do without it.
+    def avoid_enable_stall(self, stepper):
+        if self.is_ready:
+            self._skip_phase_query(stepper)
+        else:
+            self.quiet_steppers.append(stepper)
+    def _handle_ready(self):
+        self.is_ready = True
+        steppers, self.quiet_steppers = self.quiet_steppers, []
+        for s in steppers:
+            self._skip_phase_query(s)
+    def _skip_phase_query(self, stepper):
+        se = self.printer.lookup_object('stepper_enable', None)
+        line = getattr(se, 'enable_lines', {}).get(stepper.get_name())
+        for cb in getattr(line, 'callbacks', ()):
+            # TMCCommandHelper registers one of its methods there
+            tmc = getattr(cb, '__self__', None)
+            checks = getattr(tmc, 'echeck_helper', None)
+            if checks is None or not hasattr(tmc, 'mcu_phase_offset') or \
+               getattr(checks, 'parallel_quiet', False):
+                continue
+            checks.parallel_quiet = True
+            checks.start_checks = self._quiet_start_checks(
+                tmc, checks.start_checks)
+    def _quiet_start_checks(self, tmc, orig):
+        def start_checks():
+            orig()
+            if tmc.mcu_phase_offset is None:
+                tmc.mcu_phase_offset = 0
+            return False    # True (driver was reset) asks for a new query
+        return start_checks
     def _step_gen_hook(self, step_gen_time):
         for m in self.movers:
             m.on_step_gen(step_gen_time)

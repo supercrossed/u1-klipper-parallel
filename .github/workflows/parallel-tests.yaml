@@ -31,8 +31,37 @@ jobs:
       run: python3 test/parallel/run_batch_tests.py --dict /tmp/atmega2560.dict
     - name: Example configurations
       run: python3 test/parallel/run_config_tests.py --dict /tmp/atmega2560.dict
+    - name: Real Happy Hare
+      run: |
+        git clone --depth 1 https://github.com/moggieuk/Happy-Hare.git /tmp/happy-hare
+        python3 test/parallel/run_happy_hare_test.py /tmp/happy-hare
     - name: Extended firmware mod
       run: |
         mkdir /tmp/ext
         bash scripts/u1/build_extended_mod.sh /tmp/ext
         python3 -m compileall -q /tmp/ext
+
+  # The modules also have to work in an unmodified, current Klipper
+  current-klipper:
+    runs-on: ubuntu-24.04
+    steps:
+    - uses: actions/checkout@v4
+    - name: Install packages
+      run: |
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq build-essential python3-cffi python3-greenlet python3-jinja2 python3-markupsafe python3-numpy python3-serial
+    - name: Install into Klipper
+      run: |
+        git clone --depth 1 https://github.com/Klipper3d/klipper.git /tmp/klipper
+        scripts/install_parallel.sh /tmp/klipper
+        scripts/install_parallel.sh /tmp/klipper
+        test -z "$(git -C /tmp/klipper status --porcelain)"
+        python3 -m py_compile /tmp/klipper/klippy/extras/parallel_motion.py
+    - name: Print is identical with background motion
+      run: python3 test/parallel/run_batch_tests.py --klipper /tmp/klipper
+    - name: Example configurations
+      run: python3 test/parallel/run_config_tests.py --klipper /tmp/klipper
+    - name: Uninstall
+      run: |
+        scripts/install_parallel.sh --remove /tmp/klipper
+        test ! -e /tmp/klipper/klippy/extras/parallel_motion.py

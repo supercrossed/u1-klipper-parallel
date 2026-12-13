@@ -177,6 +177,7 @@ class BackgroundStepper(object):
         self.cart_sk = self.stepper.get_stepper_kinematics()
         self.mover = parallel_motion.BackgroundMotion(self.pm, self.name)
         self.mover.attach_stepper(self.stepper)
+        self.pm.avoid_enable_stall(self.stepper)
         self.velocity = config.getfloat('velocity', 50., above=0.)
         self.accel = config.getfloat('accel', 500., above=0.)
         self.seek_velocity = config.getfloat('seek_velocity', 10., above=0.)

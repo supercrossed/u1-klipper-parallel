@@ -5,21 +5,25 @@ how to test changes, and what is still open.
 
 ## What this project is
 
-**Klipper Parallel for the Snapmaker U1.** It's a Klipper fork that adds
-*background (parallel) motion*: MMU lane motors and the extruders of
-**parked** toolheads move while the printer keeps printing, and the print
-head never slows down. On top of that, a lane/toolhead manager uses the
-slicer's tool plan to prepare the next tool on a parked head (unload the
-old lane, load the new one, grip it in the extruder gears). A tool change
-then becomes a plain head swap, with no pause/unload/load.
+**Klipper Parallel: move any motor while the printer prints.** It adds
+*background (parallel) motion* to Klipper, which the single motion queue
+normally does not allow: a `[manual_stepper]`, an extra motor, MMU lanes or
+the extruder of a parked toolhead move while the print head keeps printing
+without slowing down. General parallel motion is the purpose. The Snapmaker
+U1 with an MMU is the worked example: a lane/toolhead manager uses the
+slicer's tool plan to load the next filament into a parked head, so that a
+tool change is only a head swap.
+
+Background motion works on every Klipper printer and MCU. The firmware
+image, the U1 feeders and `config/parallel/core/u1-heads.cfg` are for the U1.
 
 Base: `Snapmaker/u1-klipper` 2.1.0, plus the Klipper patches of
 `paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware` (commits
 `6da3d24c..2fdcacd4`), plus Klipper Parallel (commits from `b7f2f444`).
 The upstream remote is `https://github.com/Snapmaker/u1-klipper.git`.
 
-Owner: supercrossed (GitHub `supercrossed`). A friend with a U1 does the
-hardware testing.
+Owner: GitHub `supercrossed`. The repository is public: no private data in
+files or commits.
 
 ## Why: the problem being solved
 
@@ -36,18 +40,19 @@ reaches it. Klipper Parallel follows that rule directly.
 |---|---|
 | `klippy/extras/parallel_motion.py` | **Engine.** `plan_move`/`plan_profile` (1D trapezoid planner, re-targetable). `MotionBackend` adapts to two Klipper generations: mainline (`motion_queuing.register_flush_callback`) and U1/old (inserts a hook at index 0 of `toolhead.step_generators` at `klippy:connect`). `BackgroundMotion` commits planned pieces to its own trapq in short chunks from that hook. `StepperLease` borrows existing steppers. It wraps `toolhead.set_extruder` as a toolchange interlock. Commands: `BG_EXTRUDER_MOVE`, `PARALLEL_MOTION_STATUS`. |
 | `klippy/extras/background_stepper.py` | `[background_stepper]`: `BG_STEPPER` (move/seek/stop/enable/set position), `VirtualAxes` (`G1 ... A..` via toolhead lookahead *timing callbacks*, with no toolhead changes), `SYNC_EXTRUDER`. |
-| `klippy/extras/parallel_sensor.py` | `[parallel_sensor]`: pin, wrapped filament sensor (`switch:`), polled attribute (`attr:`), coprocessor sensor (`copro:`). Listeners get `(eventtime, state)`. |
+| `klippy/extras/parallel_sensor.py` | `[parallel_sensor]`: pin, wrapped filament sensor (`switch:`), polled attribute (`attr:`). Listeners get `(eventtime, state)`. |
 | `klippy/extras/parallel_lanes.py` | `[parallel_lanes]` manager, `ParallelHead`, `ParallelLane`, lane motor drivers (`StepperMotor`, `LeaseMotor`, `U1FeederMotor`). Procedures run as reactor greenlets (`LaneOp`): `_proc_stage`, `_proc_park`, `_proc_load_to_head`, `_proc_prepare`. Plus `change_tool`, sequence handling and all `PARALLEL_*` commands. |
+| `klippy/extras/parallel_manual.py` | `MANUAL_STEPPER ... BG=1` for every stock `[manual_stepper]`. Current Klipper: shares the stepper's trapq and keeps `commanded_pos` up to date. U1: swaps the trapq |
+| `klippy/extras/parallel_material.py` | `[parallel_material]`: temperatures, preheat time, distances, purge per filament type. ETA based preheating, `PARALLEL_SET_MATERIAL`, `PARALLEL_TOOL_ETA`, `PARALLEL_PREHEAT`, `PARALLEL_TUNE` |
 | `klippy/extras/parallel_lane.py`, `parallel_head.py` | thin `load_config_prefix` shims for the sections |
-| `klippy/extras/parallel_compat.py` | runtime hooks: U1 defaults (runout/toolhead sensor per head), AFC (`unit.load_then_home` staging credit), Happy Hare (`_load_bowden` `start_pos` credit) |
-| `klippy/extras/lane_coprocessor.py` | `[lane_coprocessor]`: serial firmware protocol and `klippy_uds` (second Klipper) transports, lane motor adapters |
+| `klippy/extras/parallel_compat.py` | runtime hooks: U1 defaults, AFC (`main`, December 2026) and Happy Hare (4.2.0, v3 fallback): staging credit for their next load, busy checks, filament data |
 | `scripts/parallel_preload.py` | slicer post-processor **and** Moonraker component (`load_component`) **and** chained Moonraker metadata wrapper (`--pp-chain`) |
-| `firmware/lane_coprocessor/` | ESP32/RP2040 PlatformIO firmware. `lib/lanecore` is portable and host-tested |
-| `config/parallel/*.cfg` | U1 example configs (native feeder + stepper, steppers, AFC, Happy Hare, coprocessor), macros, mainline example |
+| `config/parallel/` | `parallel.cfg` (main file), `user/` (what users edit: variables, materials, hooks), `lanes/` (one per hardware layout), `core/` (U1 heads, macros), `examples/` (manual stepper, toolchanger with current Klipper) |
+| `scripts/install_parallel.sh` | links the modules into a normal Klipper installation |
 | `scripts/u1/build_extended_mod.sh` | generates `overlays/mods/supercrossed/` for the extended firmware (additive files only, no patches) |
 | `scripts/u1/install_over_ssh.sh` | dev install onto a U1 running the extended firmware |
-| `.github/workflows/u1-firmware.yaml` | builds the flashable U1 image (extended + mod) on `ubuntu-24.04-arm` |
-| `.github/workflows/parallel-tests.yaml` | all tests and coprocessor firmware builds |
+| `.github/workflows/u1-firmware.yaml` | builds two flashable U1 images (with and without AFC). A tag `v*` publishes them as a pre-release |
+| `.github/workflows/parallel-tests.yaml` | all tests, also in an unmodified current Klipper |
 | `docs/Parallel_*.md` | user documentation |
 | `test/parallel/` | tests (see below) |
 
@@ -76,12 +81,16 @@ reaches it. Klipper Parallel follows that rule directly.
 
 ## How to test
 
-| Test | Command | Where |
-|---|---|---|
-| planner fuzz + reactor simulation of the lane manager | `python3 test/parallel/test_parallel.py` | Linux / WSL |
-| post-processor | `python3 test/parallel/test_postprocess.py` | anywhere |
-| coprocessor firmware core | `make -C firmware/lane_coprocessor/test_host test` | Linux / WSL |
-| **batch step-stream proof** (toolhead output byte-identical with background motion) | build `atmega2560.dict` (`cp test/configs/atmega2560.config .config && make olddefconfig && make`), then `test/parallel/run_batch_tests.sh out/klipper.dict` | Linux / WSL with `gcc-avr`, `avr-libc` |
+| Test | Command |
+|---|---|
+| simulation and unit tests | `for t in test/parallel/test_*.py; do python3 $t; done` |
+| **batch proof**: every step of X, Y, Z, E is identical with background motion | `python3 test/parallel/run_batch_tests.py` |
+| every lane layout and example loads, macros run | `python3 test/parallel/run_config_tests.py` |
+| the last two in another Klipper | add `--klipper <checkout of Klipper3d/klipper>` |
+
+They need Linux, WSL or macOS with the Python packages of Klipper. Without
+`--dict` the MCU dictionary is generated from the sources, no AVR compiler
+is needed.
 
 All of these are also VS Code tasks (**Terminal → Run Task → Parallel: …**).
 `test/parallel/sim_harness.py` runs the real klippy reactor and real engine
@@ -99,7 +108,8 @@ and waits return immediately). Use the simulation harness for those.
 
 * 4 heads: `extruder`, `extruder1..3`, each on its own MCU (`e0..e3`, USB).
   The physical head change is `T<n> A0` (A0 = no slicer → extruder
-  remapping). That is the default `change_gcode`.
+  remapping). The config files use `PICK_EXTRUDER`, `PICK_EXTRUDER1`, ...
+  instead, because AFC takes over the `T<n>` commands.
 * Head filament sensors: `filament_motion_sensor e<n>_filament`. The U1
   pauses the print on a runout of **any** head, so background work on a
   parked head mutes that head's `runout_helper.sensor_enabled`.
@@ -115,17 +125,17 @@ and waits return immediately). Use the simulation harness for those.
 
 ## Status / what is open
 
-* Everything is tested in simulation, batch mode and host unit tests.
-  **Not yet run on U1 hardware.** Hardware test plan:
-  `docs/Parallel_Testing.md`.
-* The GitHub repo `supercrossed/u1-klipper-parallel` must be created (empty)
-  and pushed. The firmware image is built by the Actions workflow (stock
-  firmware download needs network access to
-  `public.resource.snapmaker.com`).
+* v0.1.0-alpha. Tested in simulation, unit tests and the real Klipper in
+  batch mode (U1 version and current Klipper). The real AFC code ran in batch
+  mode, Happy Hare only as a stand-in. **Not yet run on a real printer.**
+  Test plan: `docs/Parallel_Testing.md`.
+* Keep the docs simple: short sentences, the general use first, the U1 as
+  the example.
 * Open ideas / TODO:
   - validate AFC "mode B" bookkeeping (`on_loaded_gcode` with
     `SET_LANE_LOADED`) on a multi-extruder AFC setup
-  - Happy Hare: mirror more state than `gate_status`
+  - Happy Hare 4: test with the real code, then let Klipper Parallel change
+    the tools (`tool_changes: parallel` works with AFC only)
   - optional firmware-config UI toggle in the extended firmware mod
   - smarter post-processor lane assignment ("which spool on which head")
   - offer `BG_EXTRUDER_MOVE` to multiACE's `ace_bg_swap`

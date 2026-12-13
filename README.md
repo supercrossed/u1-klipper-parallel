@@ -1,66 +1,96 @@
-# Klipper Parallel for the Snapmaker U1
+# Klipper Parallel
 
-**Parallel (background) motion for Klipper: preload MMU lanes into parked
-toolheads while the printer keeps printing, so lane and tool changes need no
-pause, unload or load.**
+**Move any motor while the printer prints, without stopping the print head.**
 
-This repository is a fork of [Snapmaker/u1-klipper](https://github.com/Snapmaker/u1-klipper)
-(2.1.0) with the Klipper patches of the
-[SnapmakerU1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware)
-applied, plus **Klipper Parallel**:
+Klipper plans every move in one queue. When you move another motor with
+`MANUAL_STEPPER` or `FORCE_MOVE`, Klipper empties that queue first, so the
+print head stops and leaves a blob. This fork gives other motors a path of
+their own. The print does not change by a single step.
 
-| Module | What it does |
-|---|---|
-| `parallel_motion` | no-flush background motion engine (chunked trapq commit from a pre-step-generation hook, sensor re-targeting, lookahead-synced starts, stepper leases, toolchange interlock). Works on the U1 Klipper **and** mainline Klipper. |
-| `background_stepper` | auxiliary steppers that never stall the print, virtual `G1 ... A..` axes |
-| `parallel_lanes` | lanes / heads / tool map, background preparation of parked heads, staging, tool change orchestration |
-| `parallel_compat` | Snapmaker U1 defaults, AFC + Happy Hare staging credit |
-| `lane_coprocessor` | lanes on an ESP32/RP2040 (firmware included) or a second Klipper |
-| `scripts/parallel_preload.py` | slicer post-processor + Moonraker component (tool plan, preparation, virtual-axis staging) |
+```gcode
+MANUAL_STEPPER STEPPER=my_axis BG=1 MOVE=120 SPEED=50   ; works mid-print
+```
 
-Toolhead step streams are **byte-identical** with and without background
-motion (`test/parallel/run_batch_tests.sh`); stock `MANUAL_STEPPER SYNC=0`
-changes them.
+You can use it for anything: a camera slider, a brush, a spool holder, an
+extra axis. It also works with an MMU: the next filament is loaded into a
+parked toolhead while another one prints, so a colour change is only a head
+swap. That setup, on the **Snapmaker U1** with AFC, Happy Hare or your own
+lane motors, is the worked example in this repository.
 
-## Quick start (U1)
+> **Experimental.** Tested in simulation and in real Klipper batch mode, but
+> **not yet on a real U1**. Follow the [test plan](docs/Parallel_Testing.md).
 
-1. **Get the firmware**: GitHub **Actions → U1 firmware (extended + Klipper
-   Parallel) → Run workflow** → download the `.bin` artifact (or build
-   locally, see the setup guide).
-2. **Flash**: FAT32 USB stick → Settings → About → Firmware Version → Local
-   Update.
-3. **Configure**: copy `u1-parallel.cfg`, `parallel-macros.cfg` and one lane
-   layout from `config/parallel/` to `extended/klipper/`.
-4. **Slicer**: add `parallel_preload.py --replace-t --lookahead 2` as a
-   post-processing script, or enable `[parallel_preload]` in Moonraker.
-5. **Test**: follow [docs/Parallel_Testing.md](docs/Parallel_Testing.md).
+## What it can do
+
+| You want to | Use | Guide |
+|---|---|---|
+| Move a motor you already have during a print | `MANUAL_STEPPER ... BG=1` | [Move a motor mid-print](docs/Parallel_Motion.md) |
+| Add a motor that only works in the background | `[background_stepper]` | [Move a motor mid-print](docs/Parallel_Motion.md) |
+| Turn the extruder of a parked toolhead | `BG_EXTRUDER_MOVE` | [Move a motor mid-print](docs/Parallel_Motion.md) |
+| Preload filament into a parked toolhead | `[parallel_lane]` and the config folder | [U1 setup](docs/Parallel_U1_Setup.md) |
+| Set temperatures and timing per filament | `[parallel_material]` | [Materials and preload](docs/Parallel_Materials.md) |
+| Combine it with AFC or Happy Hare | `driver: afc` / `driver: happy_hare` | [AFC and Happy Hare](docs/Parallel_AFC_HappyHare.md) |
+
+## Start here
+
+**Any printer with current Klipper:**
+
+```bash
+cd ~
+git clone https://github.com/supercrossed/u1-klipper-parallel.git
+u1-klipper-parallel/scripts/install_parallel.sh ~/klipper
+```
+
+Add `[parallel_motion]` to `printer.cfg` and restart Klipper. Your Klipper
+stays as it is, the script only links the new modules into it. The MCUs do
+not have to be flashed again. Then read
+[Move a motor mid-print](docs/Parallel_Motion.md).
+
+**Snapmaker U1:**
+
+1. Get the firmware image: **Actions → U1 firmware → Run workflow**, then
+   download the result. Flash it from a USB stick.
+2. Copy the folder [`config/parallel`](config/parallel) to the printer and
+   choose your lane layout.
+3. Change the machine G-code in OrcaSlicer.
+4. Work through the test plan.
+
+Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
+
+## Which printers?
+
+| | Any Klipper printer | Snapmaker U1 |
+|---|---|---|
+| Move motors in the background | yes, with every MCU board | yes |
+| Preload lanes and parked toolheads | yes, you write the tool change G-Code ([example](config/parallel/examples/mainline-toolchanger.cfg)) | yes, configs are ready |
+| AFC, Happy Hare 4 | the code is the same, not tested yet | AFC yes, Happy Hare experimental |
+| Firmware image | not needed | yes |
 
 ## Documentation
 
-* [Parallel operations - concepts and architecture](docs/Parallel_Operations.md)
-* [U1 setup, building and flashing](docs/Parallel_U1_Setup.md)
-* [Configuration reference](docs/Parallel_Config_Reference.md)
-* [G-Code commands](docs/Parallel_Commands.md)
-* [Slicer / post-processor / Moonraker](docs/Parallel_Slicer.md)
-* [AFC and Happy Hare](docs/Parallel_AFC_HappyHare.md)
-* [Lane coprocessor](docs/Parallel_Coprocessor.md)
-* [Hardware test plan](docs/Parallel_Testing.md)
-
-The original Snapmaker README is [README.U1-klipper.md](README.U1-klipper.md).
+* [Move a motor mid-print](docs/Parallel_Motion.md)
+* [Snapmaker U1 setup: firmware, Klipper config, first start](docs/Parallel_U1_Setup.md)
+* [OrcaSlicer settings and machine G-code](docs/Parallel_Slicer.md)
+* [Materials, preheating and tuning a preload](docs/Parallel_Materials.md)
+* [AFC and Happy Hare: which files to change](docs/Parallel_AFC_HappyHare.md)
+* [Commands](docs/Parallel_Commands.md) and [config options](docs/Parallel_Config_Reference.md)
+* [How it works](docs/Parallel_Operations.md)
+* [Test plan for real hardware](docs/Parallel_Testing.md)
 
 ## Tests
 
 ```bash
-python3 test/parallel/test_parallel.py      # planner fuzz + reactor simulation
-python3 test/parallel/test_postprocess.py   # post-processor
-make -C firmware/lane_coprocessor/test_host test
-test/parallel/run_batch_tests.sh /tmp/atmega2560.dict   # step stream proof
+for t in test/parallel/test_*.py; do python3 $t; done   # simulation, unit tests
+python3 test/parallel/run_batch_tests.py                # print is identical, step by step
+python3 test/parallel/run_config_tests.py               # every example config loads
 ```
 
-## Status
+## Where the code comes from
 
-Experimental. Everything is tested in simulation, in Klipper batch mode
-(real step generation), and with host unit tests. It has **not been run on
-U1 hardware yet** - please report results.
+A fork of [Snapmaker/u1-klipper](https://github.com/Snapmaker/u1-klipper)
+2.1.0 with the Klipper patches of the
+[SnapmakerU1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware).
+Klipper Parallel only adds files. The original Snapmaker README is
+[README.U1-klipper.md](README.U1-klipper.md).
 
 Custom firmware is used at your own risk. GPLv3, like Klipper.

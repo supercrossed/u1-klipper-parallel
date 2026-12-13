@@ -1,127 +1,172 @@
 # Snapmaker U1 setup
 
-This fork is **Snapmaker u1-klipper 2.1.0** plus **paxx12 extended firmware
-Klipper patches** plus **Klipper Parallel**. On the printer it is installed
-as a *mod* of the
+From a stock U1 to the first print with preloaded toolheads. Klipper
+Parallel is installed as an add-on ("mod") of the
 [SnapmakerU1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware).
-The mod only **adds** Python files (8 Klipper extras, the post-processor and
-a Moonraker component). No stock file is patched, so it stays compatible
-with stock firmware updates of the extended firmware.
+It only adds files, no file of the printer is changed.
 
-> Custom firmware is used at your own risk. Damage caused by custom firmware
-> is not covered by warranty. Read the extended firmware's warnings first.
+> Custom firmware is used at your own risk, damage is not covered by the
+> warranty. Read the notes of the Extended Firmware first. **This is an
+> alpha version that has not run on a real U1 yet.**
 
-## 1. Get a firmware image
+## 1. Get the firmware image
 
-### Option A - GitHub Actions (recommended)
+**From GitHub (recommended).** Download it from the *Releases* page, or
+build it yourself: *Actions → U1 firmware → Run workflow*. There are two
+images:
 
-1. Open this repository on GitHub → **Actions** → **U1 firmware (extended + Klipper Parallel)**.
-2. **Run workflow**. The optional input is the extended firmware ref.
-3. When it finishes, download the artifact `U1-extended-parallel-firmware`.
-   It contains `U1_extended-parallel_<stock>_<version>_upgrade.bin` and
-   `SHA256SUMS.txt`.
+| Image | For |
+|---|---|
+| `U1_extended-parallel_...` | U1 without AFC |
+| `U1_extended-afc-parallel_...` | U1 with AFC-Klipper-Add-On |
 
-Tagged releases (`v*`) also attach the image to a GitHub release.
-
-### Option B - build locally (Linux/macOS with Docker, about 20-40 min)
+**On your own computer** (Linux or macOS with Docker):
 
 ```bash
 git clone https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware.git
 git clone https://github.com/supercrossed/u1-klipper-parallel.git
 u1-klipper-parallel/scripts/u1/build_extended_mod.sh SnapmakerU1-Extended-Firmware
 cd SnapmakerU1-Extended-Firmware
-./dev.sh make tools
 ./dev.sh make firmware
-./dev.sh make build PROFILE=extended-supercrossed OUTPUT_FILE=firmware/U1_extended_parallel.bin
+./dev.sh make build PROFILE=extended-supercrossed OUTPUT_FILE=U1_parallel.bin
 ```
 
-## 2. Flash
+With AFC: `PROFILE=extended-afc-supercrossed`.
 
-1. Format a USB drive as FAT32 and copy the `.bin` to its root.
-2. On the printer: **Settings → About → Firmware Version → Local Update**,
-   select the file and confirm. The printer reboots.
-3. To go back, flash the official extended or stock image the same way.
+## 2. Flash it
 
-> Keep **`components.upgrade: none`** (the default) in
-> `extended/extended2.cfg`. Otherwise the cloud update check may offer an
-> extended image without this mod.
+1. Format a USB stick as FAT32 and copy the `.bin` file to it.
+2. On the printer: *Settings → About → Firmware Version → Local Update*.
+   Choose the file and confirm.
 
-### Quick install over SSH (development)
+To go back, flash the official image the same way.
 
-With the extended firmware already installed and SSH enabled:
+Keep `components.upgrade: none` in `extended/extended2.cfg` (the default).
+Otherwise an update could replace this image by one without Klipper
+Parallel.
+
+**Without flashing, for testing:** if the Extended Firmware with SSH is
+already running, `scripts/u1/install_over_ssh.sh <printer-ip>` copies the
+files. The next firmware update removes them again.
+
+## 3. Copy the config folder
+
+Connect by SSH and run:
 
 ```bash
-scripts/u1/install_over_ssh.sh <printer-ip>
+cd /home/lava/printer_data/config/extended/klipper
+cp -r /usr/local/share/klipper-parallel/config/parallel .
+cp parallel/parallel.cfg parallel.cfg
+chown -R 1000:1000 parallel parallel.cfg
 ```
 
-This copies the files and creates `/oem/.debug`, so they survive a reboot.
-A firmware upgrade removes them again.
+The firmware includes every `.cfg` file in `extended/klipper/` by itself.
+You do not have to change `printer.cfg`.
 
-## 3. Configure Klipper
+From now on you can edit the files in Fluidd or Mainsail: *Configuration →
+extended → klipper*.
 
-Open Fluidd/Mainsail → **Configuration** → `extended/klipper/`. Example
-files are on the printer in `/usr/local/share/klipper-parallel/config/`, and
-in this repository under `config/parallel/`.
+## 4. Edit the config files
 
-1. Copy **`u1-parallel.cfg`** (core plus the 4 heads) and
-   **`parallel-macros.cfg`** into `extended/klipper/`.
-2. Copy **one** lane layout and edit pins and distances:
+| File | What to do |
+|---|---|
+| `parallel.cfg` | remove the `#` in front of **one** lane layout |
+| `parallel/lanes/<your layout>.cfg` | serial port, pins, motor settings, distances |
+| `parallel/user/variables.cfg` | who changes the tools, where to purge |
+| `parallel/user/materials.cfg` | temperatures and times, see [Materials](Parallel_Materials.md) |
+| `parallel/user/hooks.cfg` | only if you want your own G-Code or have a cutter |
 
-   | File | Hardware |
-   |---|---|
-   | `u1-lanes-native-plus-stepper.cfg` | stock feeder (lane a) plus one add-on stepper lane (lane b) per head on a Y-merge → **8 colours** |
-   | `u1-lanes-steppers.cfg` | add-on stepper lanes only |
-   | `u1-lanes-afc.cfg` | AFC hardware (extended-afc mod / AFC add-on) |
-   | `u1-lanes-happy-hare.cfg` | Happy Hare type-B unit |
-   | `u1-lanes-coprocessor.cfg` | ESP32/RP2040 lane coprocessor |
+| Lane layout | Hardware |
+|---|---|
+| `u1-steppers.cfg` | own lane motors, two per head = 8 colours |
+| `u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per head = 8 colours |
+| `u1-afc.cfg` | AFC (Box Turtle and others), see [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
+| `u1-happy-hare.cfg` | Happy Hare, experimental, see the same page |
 
-3. Restart Klipper and run `PARALLEL_STATUS` and `PARALLEL_MOTION_STATUS`.
+Restart Klipper, then run `PARALLEL_STATUS`. It lists four heads and your
+lanes.
+
+### The words used here
+
+```
+spool → lane motor → [staged sensor] → Y-merge → [head sensor] → extruder gears → nozzle
+        "parked"       "staged"                                     "loaded"
+```
+
+* **Lane**: one filament path with its motor. It belongs to one head.
+* **Tool**: the filament number of the slicer. `tools: 4` in a lane means
+  that it prints T4.
 
 ### Distances to measure
 
-| Option | Meaning |
+Mark the filament at the lane motor and push it by hand.
+
+| Option | Measure |
 |---|---|
-| `staged_distance` | gate → staged sensor (or to just before the merge when there is no sensor) |
-| `staged_offset` | how far past (+) or before (−) the staged sensor to stop |
-| `load_distance` | staged position → toolhead sensor |
-| `toolhead_offset` | how far past the toolhead sensor (into the gears) |
-| `idle_unload_distance` | head extruder retract that clears the merge |
-| `grip_distance` | lane + extruder push after the toolhead sensor |
+| `staged_distance` | from the rest position to the staged sensor |
+| `staged_offset` | stop this far behind (+) or before (−) that sensor. It must not block the Y-merge |
+| `load_distance` | from the staging point to the sensor in the head |
+| `toolhead_offset` | go on this far behind the head sensor, up to the gears |
+| `unload_distance` (materials) | from the gears back behind the Y-merge |
 
-### Stock feeder lanes
+During a print the U1 plans motor steps about 2 seconds ahead. A motor can
+pass a sensor by up to `seek_speed × 2.5 s` before it comes back. With
+`seek_speed: 10` keep 25 mm of free tube behind the sensor.
 
-The stock U1 feeders are one DC motor per module, with a swing gear (ch1 =
-direction A, ch2 = direction B). They can **only feed forward**, and the two
-channels of a module can't run at the same time. Klipper Parallel puts the
-gear back into neutral after every feed, so the head extruder can pull
-freely. A native lane is parked by the **head extruder retract**, so the
-Y-merge must sit close to the toolhead inlet (within
-`idle_unload_distance`).
+### Feeders of the U1
 
-## 4. Slicer
+They can only push. One motor drives two channels, so only one of them can
+run at a time. After feeding, the gear is moved to neutral and the extruder
+of the head can pull the filament freely. That is why the Y-merge has to be
+close to the head: the extruder alone has to pull the filament out of it.
 
-Install the post-processor in your slicer (Snapmaker Orca / OrcaSlicer):
-**Process → Others → Post-processing scripts**:
+### Drivers with UART
 
-```
-/usr/bin/python3 /path/to/parallel_preload.py --replace-t --lookahead 2;
-```
-
-Or let the printer process every upload automatically. Create
-`extended/moonraker/parallel_preload.cfg`:
+A lane motor needs its driver section like any other stepper:
 
 ```ini
-[parallel_preload]
-options: --replace-t --lookahead 2
+[tmc2209 background_stepper lane_a0]
+uart_pin: mmu:gpio20
+run_current: 0.8
 ```
 
-then restart Moonraker. See [Parallel_Slicer.md](Parallel_Slicer.md).
+## 5. Tell the printer what is loaded
 
-Map slicer tools to lanes with `tools:` in each `[parallel_lane]`. With 2
-lanes per head, slicer tools 0-3 → lane a of heads 0-3, and 4-7 → lane b
-(as in the examples). At runtime use `PARALLEL_MAP T=<n> LANE=<lane>`.
+Once, and after you change filament by hand:
 
-## 5. First tests
+```gcode
+PARALLEL_LANE_SET LANE=a0 STATE=loaded
+PARALLEL_LANE_SET LANE=b0 STATE=parked
+```
 
-Follow [Parallel_Testing.md](Parallel_Testing.md) step by step, starting
-with no filament and the nozzle cold, before any print.
+The states are kept across restarts. With AFC and Happy Hare this is done
+for you.
+
+## 6. Print start, end and cancel
+
+The Extended Firmware calls the macros `_PRINT_START_PARALLEL`,
+`_PRINT_END_PARALLEL` and `_CANCEL_PRINT_PARALLEL` by itself. Nothing to
+add.
+
+## 7. Slicer
+
+Change the machine G-code and turn on the script that reads the tool
+changes: [OrcaSlicer settings](Parallel_Slicer.md).
+
+## 8. Test
+
+Follow the [test plan](Parallel_Testing.md) before the first real print. It
+starts without filament.
+
+## If something goes wrong
+
+| Problem | Look at |
+|---|---|
+| Klipper does not start | the message names the section and option. To start without Klipper Parallel, move `parallel.cfg` out of `extended/klipper/` |
+| `lane ... is in error state` | find the cause, move the filament to its rest position, then `PARALLEL_LANE_SET LANE=... STATE=parked` |
+| Every change is slow | the header of the sliced file says how many changes are head swaps. Put colours that follow each other on different heads |
+| The swap waits for heat | increase `preheat_time` |
+| A tool uses the wrong lane | `tools:` in the lane, or `PARALLEL_MAP T=4 LANE=b0` for one print |
+
+For a report, please send the output of `PARALLEL_STATUS` and
+`PARALLEL_MOTION_STATUS` and the `klippy.log`.

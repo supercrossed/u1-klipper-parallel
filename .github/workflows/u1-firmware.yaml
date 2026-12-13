@@ -3,7 +3,7 @@
 #   the same with the AFC-Klipper-Add-On
 #
 # Start it by hand (Actions > U1 firmware > Run workflow) or push a tag
-# like "parallel-v1.0", which also creates a release with the images.
+# like "v0.1.0-alpha", which also creates a release with the images.
 name: U1 firmware
 
 on:
@@ -13,7 +13,7 @@ on:
         description: "SnapmakerU1-Extended-Firmware branch, tag or commit"
         default: "9ebad4a"
   push:
-    tags: ['parallel-v*']
+    tags: ['v*']
 
 permissions:
   contents: read
@@ -97,7 +97,7 @@ jobs:
         if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/parallel-v')
+    if: startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:

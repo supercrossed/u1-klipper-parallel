@@ -1,97 +1,176 @@
-# Slicer integration - `parallel_preload.py`
+# OrcaSlicer settings and machine G-code
 
-The printer can only prepare a tool before it is needed if it knows the
-tool plan. `scripts/parallel_preload.py` reads the sliced G-Code and inserts
-that plan.
+The printer can only preload a tool if it knows what comes next. A script
+reads the finished G-Code file and adds the tool order, filament types,
+temperatures and the time to the next change.
 
-## What gets inserted
+You change three things:
 
-```gcode
-; processed by parallel_preload v1.0 2026-12-12 16:08:45
-; parallel_preload: tool changes: 7 (fast head swaps: 6, same-head lane swaps: 1, unmapped: 0)
-PARALLEL_SET_SEQUENCE SEQ=0,3,0,2,1,0,3 ; 7 tool changes
-...
-PARALLEL_TOOL_CHANGE T=3          ; was "T3" (with --replace-t)
-PARALLEL_PREPARE T=0 ; for change #3
-PARALLEL_PREPARE T=1 ; for change #5
-```
+1. [turn on the script](#1-turn-on-the-script)
+2. [the machine G-code](#2-machine-g-code)
+3. [a few settings](#3-other-settings)
 
-* `PARALLEL_SET_SEQUENCE` goes before the first command.
-* `PARALLEL_PREPARE T=<next>` goes right after every tool change, so
-  preparation starts as soon as printing resumes. With `--lead-time S` it
-  goes S seconds before the change instead (using a per-line print time
-  estimate).
-* `--replace-t` turns `T<n>` into `PARALLEL_TOOL_CHANGE T=<n>`, so Klipper
-  Parallel orchestrates the changes. Leave it out when AFC / Happy Hare
-  handle `T<n>`.
+The same applies to Snapmaker Orca.
 
-## Options
+## 1. Turn on the script
 
-| Option | Default | Meaning |
-|---|---|---|
-| `--mode prepare\|sequence\|none` | prepare | `sequence` = only the plan (firmware `auto_prepare` does the rest) |
-| `--lookahead N` | 1 | prepare the next N distinct tools after each change (one per head) |
-| `--lead-time S` | 0 | insert preparation S seconds before the change |
-| `--replace-t` | off | `T<n>` → `PARALLEL_TOOL_CHANGE T=<n>` |
-| `--printer-cfg FILE` | – | read `[parallel_lane]` sections for head awareness and a fast/inline report |
-| `--accel`, `--max-velocity` | 5000, 500 | time estimate parameters (`M204` / `SET_VELOCITY_LIMIT` in the file override them) |
-| `--spread-axis tool:AXIS:stepper:lane[,...]` | – | stage that tool's lane as a virtual G1 axis over the print moves before its change |
-| `--spread-distance` | 400 | mm to stage for spread tools |
-| `--lane-velocity`, `--lane-accel` | 30, 500 | lane limits. Every axis increment stays below them for its move |
-| `--printer-accel` | 10000 | print acceleration assumed for the accel limit |
-| `--safety` | 0.8 | margin applied to the limits |
-| `--force` | – | process again |
-| `-o FILE` | – | write elsewhere instead of in place |
+Choose **one** way, not both.
 
-Files are processed once; a marker line prevents double processing.
+### A) On the printer (recommended)
 
-## OrcaSlicer / Snapmaker Orca
-
-**Printer → Process → Others → Post-processing scripts**:
-
-```
-/usr/bin/python3 "/path/to/parallel_preload.py" --replace-t --lookahead 2 --printer-cfg "/path/to/your-lanes.cfg";
-```
-
-On Windows: `"C:\Python312\python.exe" "C:\path\parallel_preload.py" --replace-t --lookahead 2;`
-
-The U1 G-Code from Orca contains bare `T<n>` lines (plus `; Change Tool X ->
-Tool Y` comments), which is exactly what the script looks for.
-
-## Moonraker (automatic, on the printer)
-
-The same file is also a Moonraker component. The extended-firmware mod
-installs it as `moonraker/components/parallel_preload.py`. Enable it with
-`extended/moonraker/parallel_preload.cfg`:
+Nothing to install on your PC. Create the file
+`extended/moonraker/parallel_preload.cfg` in Fluidd or Mainsail:
 
 ```ini
 [parallel_preload]
-options: --replace-t --lookahead 2 --printer-cfg /home/lava/printer_data/config/extended/klipper/u1-lanes-native-plus-stepper.cfg
+options: --replace-t --lookahead 2
 ```
 
-It chains in front of the current metadata script (stock `metadata.py`, or
-Happy Hare's `mmu_server` pre-processor), so the normal metadata extraction
-still runs. With Happy Hare, load `[parallel_preload]` **after**
-`[mmu_server]`.
+Restart Moonraker. Every uploaded file is processed before it can be
+printed, also with "Upload and print".
 
-## Virtual axis staging (approach 2)
+### B) On your PC
+
+Needs Python 3 and the file `scripts/parallel_preload.py`. In OrcaSlicer
+open *Process → Others → Post-processing Scripts* and enter:
 
 ```
-parallel_preload.py --spread-axis 4:A:lane_b0:b0 --spread-distance 850 \
-    --lane-velocity 40 --lane-accel 800 --printer-accel 20000 file.gcode
+Windows:  "C:\Python312\python.exe" "C:\path\to\parallel_preload.py" --replace-t --lookahead 2;
+Linux:    /usr/bin/python3 "/path/to/parallel_preload.py" --replace-t --lookahead 2;
 ```
 
-Before the change to tool 4, the moves after the previous change get
-`A<pos>` values (monotonic, within limits), between:
+### `--replace-t`: yes or no?
+
+| Who changes the tools | Use |
+|---|---|
+| Klipper Parallel (own lane motors, U1 feeders, AFC with `tool_changes: parallel`) | `--replace-t` |
+| AFC or Happy Hare (`tool_changes: framework`) | leave it out |
+
+## 2. Machine G-code
+
+*Printer settings (pencil next to the printer) → Machine G-code*. Save it as
+a printer profile of your own.
+
+### Machine start G-code
+
+Keep the start G-code of your profile with **one change: only the first tool
+may be purged at the start.**
+
+The standard U1 profile picks up and purges every used tool. With more tools
+than heads this loads and unloads filament for minutes before the print.
+Klipper Parallel purges a new filament at its first change anyway.
+
+In the profile of OrcaSlicer, delete everything from `; purge first tool`
+to the `{endif}` before `; purge initial tool`. The result is:
 
 ```gcode
-BG_STEPPER STEPPER=lane_b0 GCODE_AXIS=A LIMIT_VELOCITY=40.0 LIMIT_ACCEL=800
-G92 A0
-G1 X... Y... E... A3.1250
-...
-BG_STEPPER STEPPER=lane_b0 GCODE_AXIS=
-PARALLEL_LANE_SET LANE=b0 STATE=staged ; spread 850.0mm
+PRINT_START TOOL_TEMP={first_layer_temperature[initial_tool]} BED_TEMP=[first_layer_bed_temperature] TOOL=[initial_tool]
+
+M83
+G1 F{travel_speed * 60}
+M109 T[initial_tool] S{first_layer_temperature[initial_tool]}
+T[initial_tool]
+G92 E0
+
+; ---- keep the "purge initial tool" lines of your profile here ----
 ```
 
-If the window between two changes is too short, the report says how much is
-missing, and the release barrier moves the rest in the background.
+Do the same with a Snapmaker Orca or AFC start G-code: keep its homing,
+cleaning and bed mesh, use `T{initial_extruder}` only, and remove lines that
+heat or purge the other tools.
+
+You do not have to add anything about filaments. The script inserts it:
+
+```gcode
+PARALLEL_SET_SEQUENCE SEQ=0,4,0,1 PREPARE=0
+PARALLEL_SET_MATERIAL T=0 MATERIAL="PLA" TEMP=220
+PARALLEL_SET_MATERIAL T=4 MATERIAL="PETG" TEMP=245
+```
+
+If you do not want to use the script's values, add `--no-materials` and
+write these `PARALLEL_SET_MATERIAL` lines at the **top** of the start
+G-code yourself:
+
+```gcode
+{if is_extruder_used[0]}PARALLEL_SET_MATERIAL T=0 MATERIAL="[filament_type[0]]" TEMP={first_layer_temperature[0]}{endif}
+{if is_extruder_used[1]}PARALLEL_SET_MATERIAL T=1 MATERIAL="[filament_type[1]]" TEMP={first_layer_temperature[1]}{endif}
+```
+
+### Change filament G-code
+
+Leave it **empty**. OrcaSlicer then writes a plain `T4` line, which the
+script looks for. Remove unload, load or purge commands from other MMU
+guides, the macros do this.
+
+### Machine end G-code
+
+Keep it, it has to contain `PRINT_END`. The lanes are moved back there.
+
+### Layer change and pause G-code
+
+No change (`M601` for pause).
+
+## 3. Other settings
+
+| Where | Setting | Value |
+|---|---|---|
+| Printer → Extruders | number of extruders | one per tool, for example 8 |
+| Printer → Extruders | nozzle and limits of tools 5 to 8 | same as tools 1 to 4 |
+| Printer → Multimaterial | Single extruder multi material | off |
+| Process → Multimaterial | Prime tower | on |
+| Process → Multimaterial | Ooze prevention | off, see below |
+| Filament | Filament type | correct, it selects the section in `materials.cfg` |
+| Filament → Multimaterial | Ramming for multi-tool setups | off, tip shaping is in `variables.cfg` |
+
+**Extruder number = tool + 1.** Extruder 1 in OrcaSlicer is `T0`.
+
+**Ooze prevention and preheating.** OrcaSlicer can cool and preheat parked
+tools too. Use either that or Klipper Parallel:
+
+* Klipper Parallel (recommended): turn ooze prevention off in OrcaSlicer.
+* OrcaSlicer: set `preheat_time: 0` in `[parallel_material default]` and
+  remove it from the other sections.
+
+If both are on, the commands in the print file win.
+
+**Purge.** `variable_purge` in `user/variables.cfg` decides:
+
+| Value | Purge | Prime tower |
+|---|---|---|
+| `"discard"` | new colours at the U1's waste position | small, only to start clean |
+| `"slicer"` | none, less waste position use | has to be large enough for a full colour change |
+| `"custom"` | your macro | as you like |
+
+**Which colour on which tool?** With two lanes per head, T0 and T4 share a
+head, T1 and T5 as well, and so on. Colours that follow each other often
+belong on **different** heads. Only then can the next one be loaded in
+advance. The first lines of the processed file tell you how many changes are
+fast:
+
+```
+; parallel_preload: tool changes: 7 (fast head swaps: 6, same-head lane swaps: 1, unmapped: 0)
+```
+
+For this line the script has to know your lanes:
+`--printer-cfg /home/lava/printer_data/config/extended/klipper/parallel/lanes/u1-steppers.cfg`
+
+## All options of the script
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--replace-t` | off | `T<n>` becomes `PARALLEL_TOOL_CHANGE T=<n>` |
+| `--lookahead N` | 1 | preload the next N tools after each change (one per head) |
+| `--lead-time S` | 0 | preload S seconds before the change. `preload_lead_time` in `materials.cfg` is the better choice |
+| `--no-materials` | | do not send filament types and temperatures |
+| `--no-eta` | | do not send the time to the next change. `preheat_time` then has no effect |
+| `--printer-cfg FILE` | | file with your `[parallel_lane]` sections |
+| `--mode prepare\|sequence\|none` | prepare | `sequence`: only send the tool order |
+| `--accel`, `--max-velocity` | 5000, 500 | for the time estimate |
+| `--force` | | process a file again |
+| `-o FILE` | | write a new file instead of changing this one |
+| `--spread-axis`, `--spread-distance`, `--lane-velocity`, `--lane-accel`, `--printer-accel`, `--safety` | | move a lane together with print moves, see [How it works](Parallel_Operations.md#other-ways-to-move-a-lane) |
+
+A file is processed only once. All other lines stay exactly as they were.
+
+**Happy Hare:** load `[parallel_preload]` after `[mmu_server]` in Moonraker.
+Happy Hare's own processing then still runs.

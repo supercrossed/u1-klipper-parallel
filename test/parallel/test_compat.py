@@ -32,6 +32,8 @@ def build_framework(driver, setup, names, lane_opts=None, mgr_opts=None):
         if driver == 'happy_hare':
             o['hh_gate'] = str(i)
         o.update(lane_opts or {})
+        if name == 'spool':     # a head without MMU
+            o['driver'] = 'lease'
         lanes.append((name, head, tools, state, o))
     mo = {'change_gcode':
           'ACTIVATE_EXTRUDER EXTRUDER={{params.EXTRUDER}}'}
@@ -474,6 +476,131 @@ class HappyHareTest(unittest.TestCase):
         finally:
             logging.disable(logging.NOTSET)
         self.assertEqual(mmu.homed, [0])
+
+# Head 0 prints from its own spool, head 1 has a four lane MMU (EMU) and a
+# cutter that only works while the head is picked up
+EMU_LANES = [('g0', 'extruder1', [1], 'loaded'),
+             ('g1', 'extruder1', [2], 'parked'),
+             ('g2', 'extruder1', [3], 'parked'),
+             ('g3', 'extruder1', [4], 'parked'),
+             ('spool', 'extruder', [0], 'loaded')]
+
+class HappyHareParkedHeadTest(unittest.TestCase):
+    def build(self, idle_unload='cut'):
+        fw = {}
+        def setup(printer):
+            fw['mmu'] = mmu = printer.objects['mmu'] = FakeHH(
+                printer, 'mmu_exit', False)
+            mmu.gate_status = [1] * 4
+            mmu.moved = [0.] * 4
+            mmu.gate_selected, mmu.filament_pos = 0, 10
+            mmu.monitoring = True
+            def monitor(on):
+                mmu.monitoring = on
+            mmu._enable_filament_monitoring = lambda: monitor(True)
+            mmu._disable_filament_monitoring = lambda: monitor(False)
+        printer, mgr, path = build_framework(
+            'happy_hare', setup, EMU_LANES, {'speed': '100', 'accel': '1000'},
+            {'tool_changes': 'parallel',
+             'leave_gcode': 'CUT {{params.OLD_LANE}} {{params.LANE}}'})
+        mmu = fw['mmu']
+        mgr.heads['extruder1'].idle_unload = idle_unload
+        self.log = []
+        orig = printer.run_line
+        toolhead = printer.lookup_object('toolhead')
+        def run_line(line):
+            words = line.split()
+            if words[0] in ('CUT', 'MMU_RECOVER', 'ACTIVATE_EXTRUDER'):
+                self.log.append((line, toolhead.get_extruder().name))
+            if words[0] == 'MMU_RECOVER':
+                mmu.gate_selected = int(words[1].split('=')[1])
+                mmu.filament_pos = 10 * int(words[2].split('=')[1])
+                return
+            orig(line)
+        printer.run_line = run_line
+        return printer, mgr, path, mmu
+    def test_cut_then_load_while_the_other_head_prints(self):
+        printer, mgr, path, mmu = self.build()
+        head = mgr.heads['extruder1']
+        def main(p):
+            mgr.set_sequence([1, 0, 3, 0])
+            mgr.change_tool(1)              # head 1 prints with lane g0
+            self.assertTrue(mmu.monitoring)
+            self.log[:] = []
+            mgr.change_tool(0)              # head 1 is parked, head 0 prints
+            # cut first, on head 1, then Happy Hare lets go, then the swap
+            self.assertEqual(self.log, [
+                ('CUT g0 g2', 'extruder1'),
+                ('MMU_RECOVER GATE=0 LOADED=0', 'extruder1'),
+                ('ACTIVATE_EXTRUDER EXTRUDER=extruder', 'extruder1')])
+            self.assertFalse(mmu.monitoring)
+            self.assertTrue(head.cut)
+            op = head.op                    # runs by itself
+            self.assertFalse(op.done)
+            op.wait()
+            self.assertIsNone(op.error)
+            self.assertFalse(head.is_active())
+            self.assertEqual(head.loaded_lane.name, 'g2')
+            self.assertEqual(mgr.lanes['g0'].state, pl.LANE_PARKED)
+            self.assertFalse(head.cut)
+            self.assertEqual(p.lookup_object('mmu').filament_pos, 0)
+            self.log[:] = []
+            fast = mgr.changes_fast
+            mgr.change_tool(3)              # only a swap
+            self.assertEqual(mgr.changes_fast, fast + 1)
+            self.assertEqual(self.log, [
+                ('ACTIVATE_EXTRUDER EXTRUDER=extruder1', 'extruder'),
+                ('MMU_RECOVER GATE=2 LOADED=1', 'extruder1')])
+            self.assertTrue(mmu.monitoring)
+            # Last use of head 1: nothing to cut for
+            self.log[:] = []
+            mgr.change_tool(0)
+            self.assertNotIn('CUT', ' '.join([l for l, h in self.log]))
+        sim.run(printer, main)
+        self.assertEqual(mgr.ops_failed, 0, mgr.last_error)
+        self.assertEqual(mgr.changes_inline, 0)
+    def test_no_cut_if_the_lane_stays(self):
+        printer, mgr, path, mmu = self.build()
+        def main(p):
+            mgr.set_sequence([1, 0, 1])
+            mgr.change_tool(1)
+            mgr.change_tool(0)
+            sim.sleep(p, 5.)
+            mgr.change_tool(1)
+        sim.run(printer, main)
+        self.assertFalse([l for l, h in self.log if l.startswith('CUT')])
+        self.assertEqual((mgr.changes_fast, mgr.changes_inline), (3, 0))
+    def test_parked_without_a_cut(self):
+        # No plan: lane g1 can only come close.  The change picks the head
+        # up and changes the lane there
+        printer, mgr, path, mmu = self.build()
+        head = mgr.heads['extruder1']
+        def main(p):
+            mgr.change_tool(1)
+            mgr.change_tool(0)
+            self.assertFalse(head.cut)
+            op = mgr.prepare(2)
+            op.wait()
+            self.assertIsNone(op.error)
+            self.assertEqual(mgr.lanes['g1'].state, pl.LANE_STAGED)
+            self.assertEqual(head.loaded_lane.name, 'g0')
+            self.assertEqual(mgr.change_tool(2), 'inline')
+            self.assertEqual(head.loaded_lane.name, 'g1')
+            self.assertEqual((mmu.gate_selected, mmu.filament_pos), (1, 10))
+        sim.run(printer, main)
+        self.assertEqual(mgr.ops_failed, 0, mgr.last_error)
+    def test_heat_instead_of_a_cutter(self):
+        printer, mgr, path, mmu = self.build('retract')
+        def main(p):
+            mgr.set_sequence([1, 0, 4])
+            mgr.change_tool(1)
+            mgr.change_tool(0)
+            mgr.heads['extruder1'].op.wait()
+            mgr.change_tool(4)
+        sim.run(printer, main)
+        self.assertFalse([l for l, h in self.log if l.startswith('CUT')])
+        self.assertEqual((mgr.ops_failed, mgr.changes_inline), (0, 0))
+        self.assertEqual((mmu.gate_selected, mmu.filament_pos), (3, 10))
 
 ######################################################################
 # Snapmaker U1

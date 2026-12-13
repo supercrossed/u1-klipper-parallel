@@ -170,6 +170,24 @@ class U1Compat(object):
 # Common part of the AFC / Happy Hare adapters
 ######################################################################
 
+def add_missing_toolhead_methods():
+    """Happy Hare (4.2) calls toolhead.unregister_step_generator() on every
+    Klipper without motion_queuing.  Kalico and Klipper of 2024/25 have it,
+    the U1's Klipper does not.  Called while the config is read, Happy Hare
+    needs it at klippy:connect."""
+    try:
+        import toolhead
+        cls = toolhead.ToolHead
+    except (ImportError, AttributeError):
+        return
+    if hasattr(cls, 'unregister_step_generator') or \
+       not hasattr(cls, 'register_step_generator'):
+        return
+    def unregister_step_generator(self, handler):
+        if handler in self.step_generators:
+            self.step_generators.remove(handler)
+    cls.unregister_step_generator = unregister_step_generator
+
 class FrameworkCompat(object):
     name = ''
     def _wait_lane(self, lane):
@@ -236,6 +254,10 @@ class FrameworkCompat(object):
     def note_loaded(self, lane):
         pass
     def note_unloaded(self, lane):
+        pass
+    def note_active(self, lane, active):
+        """The head of a loaded lane starts / stops printing (command
+        context, the toolhead may be flushed)."""
         pass
 
 ######################################################################
@@ -468,6 +490,7 @@ class AfcCompat(FrameworkCompat):
 # Happy Hare constants (the same in v3 and v4)
 HH_ACTION_IDLE = 0
 HH_GATE_AVAILABLE = 1
+HH_POS_UNLOADED = 0
 HH_POS_HOMED_GATE = 1
 HH_POS_LOADED = 10
 HH_ENCODER = 'encoder'
@@ -623,7 +646,42 @@ class HappyHareCompat(FrameworkCompat):
             return False
         if getattr(self.mmu, 'action', HH_ACTION_IDLE) != HH_ACTION_IDLE:
             return False
-        return getattr(self.mmu, 'gate_selected', -1) != lane.hh_gate
+        if getattr(self.mmu, 'gate_selected', -1) != lane.hh_gate:
+            return True
+        # tool_changes: parallel - the gate stays selected after we loaded
+        # or released it
+        return (not lane.stage_only and getattr(self.mmu, 'filament_pos', -1)
+                == HH_POS_UNLOADED)
+    # tool_changes: parallel.  Happy Hare thinks of one filament that is
+    # either loaded or not.  It is told "loaded" while the head prints (gear
+    # motor synced to the extruder, runout detection, ...) and "unloaded"
+    # while the head is parked and Klipper Parallel moves the filament.
+    def note_active(self, lane, active):
+        mmu = self.mmu
+        if mmu is None:
+            return
+        # From now on our bookkeeping counts, not the mirrored one
+        if lane.state == pl.LANE_LOADED:
+            lane.loaded_by = 'parallel'
+        if not active:
+            if getattr(mmu, 'gate_selected', -1) != lane.hh_gate or \
+               getattr(mmu, 'filament_pos', None) == HH_POS_UNLOADED:
+                return
+            # Pulling the filament back is not a runout
+            self._set_runout(False)
+        self.mgr.gcode.run_script_from_command(
+            "MMU_RECOVER GATE=%d LOADED=%d" % (lane.hh_gate, active))
+        if active:
+            self._set_runout(True)
+    def _set_runout(self, enable):
+        # v4, v3
+        names = (('_enable_filament_monitoring', '_enable_runout') if enable
+                 else ('_disable_filament_monitoring', '_disable_runout'))
+        for name in names:
+            fn = getattr(self.mmu, name, None)
+            if fn is not None:
+                fn()
+                return
     def refresh(self, lane):
         mmu = self.mmu
         if mmu is None or lane.is_busy() and lane.state == pl.LANE_BUSY:

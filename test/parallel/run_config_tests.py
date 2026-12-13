@@ -7,6 +7,9 @@
 # with loaded heads have to go through.  Board specific pins are replaced by
 # pins of the test MCU, AFC / Happy Hare sections by small stand-ins.
 #
+# --klipper <checkout> loads the examples in another Klipper, for example a
+# current checkout of Klipper3d/klipper (the U1 layouts need a U1).
+#
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,6 +54,10 @@ def load_config(config):
     return Sensor(config)
 """}
 STUBS['mmu_stepper.py'] = STUBS['AFC_stepper.py']
+STUBS['filament_feed.py'] = """
+def load_config_prefix(config):
+    return object()
+"""
 
 STEPPER = """
 [%s]
@@ -135,14 +142,22 @@ LAYOUTS = {
     'u1-afc': [loaded('lane1'), loaded('lane5')]
               + [l.replace('T=1', 'T=4') for l in CHANGE],
     'u1-happy-hare': [],
+    # One MMU on head 1: T1 and T5 are two of its gates
+    'u1-emu': [loaded('gate0')] + CHANGE,
 }
 
 class Tester(object):
-    def __init__(self, python, dictfile, tmp):
+    def __init__(self, python, dictfile, tmp, other=None):
         self.python, self.dict, self.tmp = python, dictfile, tmp
         self.klippy = os.path.join(tmp, 'klippy')
-        shutil.copytree(os.path.join(ROOT, 'klippy'), self.klippy,
+        self.other = other
+        shutil.copytree(os.path.join(other or ROOT, 'klippy'), self.klippy,
                         ignore=shutil.ignore_patterns('__pycache__'))
+        if other is not None:
+            extras = os.path.join(ROOT, 'klippy', 'extras')
+            for f in glob.glob(os.path.join(extras, 'parallel_*.py')) + [
+                    os.path.join(extras, 'background_stepper.py')]:
+                shutil.copy(f, os.path.join(self.klippy, 'extras'))
         for name, text in STUBS.items():
             with open(os.path.join(self.klippy, 'extras', name), 'w') as f:
                 f.write(text)
@@ -165,6 +180,13 @@ class Tester(object):
         assert line in main, "parallel.cfg does not list " + layout
         with open(os.path.join(cfgdir, 'parallel.cfg'), 'w') as f:
             f.write(main.replace(line, line[1:]))
+        if self.other is not None:
+            # Options that only Snapmaker's Klipper knows
+            fn = os.path.join(cfgdir, 'u1min.cfg')
+            with open(fn) as f:
+                text = f.read()
+            with open(fn, 'w') as f:
+                f.write(re.sub(r'(?m)^max_\w+_extruder_num:.*\n', '', text))
         for fn in glob.glob(os.path.join(cfgdir, 'parallel', '*', '*.cfg')):
             with open(fn) as f:
                 text = f.read()
@@ -186,12 +208,23 @@ class Tester(object):
         elif layout == 'u1-happy-hare':
             cfg.append("[fake_sensor]\nnames:"
                        " filament_switch_sensor mmu_shared_exit")
-            cfg += [STEPPER % ('mmu_stepper mmu0_gear_%d' % (i,), i, i, i)
-                    for i in range(4)]
+            cfg += self._gear_steppers()
+        elif layout == 'u1-emu':
+            cfg.append("[filament_feed left]\n[filament_feed right]\n"
+                       "[fake_sensor]\nnames: " + ", ".join(
+                           ['filament_switch_sensor mmu_exit_%d' % (i,)
+                            for i in range(4)]))
+            if os.path.exists(os.path.join(self.klippy, 'extras',
+                                           'fake_sensor.py')):
+                cfg += self._gear_steppers()
         fn = os.path.join(cfgdir, 'test.cfg')
         with open(fn, 'w') as f:
             f.write('\n'.join(cfg + [custom]) + '\n')
         return fn
+    def _gear_steppers(self):
+        return [STEPPER % ('mmu_stepper unit0_gear' + ('_%d' % (i,) if i
+                                                       else ''), i, i, i)
+                for i in range(4)]
     def run(self, name, cfg, lines, mcus=(), error=None):
         gcode = os.path.join(self.tmp, 'test.gcode')
         log = os.path.join(self.tmp, 'test.log')
@@ -234,6 +267,7 @@ def main():
                     " build (default: generated from the sources)")
     ap.add_argument('--python', default=sys.executable,
                     help="Python command that runs klippy")
+    ap.add_argument('--klipper', help="test with this Klipper checkout")
     ap.add_argument('--only', default='', help="only tests with this text")
     opts = ap.parse_args()
     tmp = tempfile.mkdtemp()
@@ -242,15 +276,17 @@ def main():
         if dictfile is None:
             dictfile = os.path.join(tmp, 'test.dict')
             with open(dictfile, 'w') as f:
-                json.dump(make_test_dict.make_dict(), f)
-        t = Tester(opts.python.split('|'), os.path.abspath(dictfile), tmp)
+                json.dump(make_test_dict.make_dict(
+                    os.path.join(opts.klipper or ROOT, 'src')), f)
+        t = Tester(opts.python.split('|'), os.path.abspath(dictfile), tmp,
+                   opts.klipper)
         for layout, lines in LAYOUTS.items():
-            if opts.only not in layout:
+            if opts.only not in layout or opts.klipper:
                 continue
             mcus = ['addon']
             if layout in ('u1-steppers', 'u1-native-plus-stepper'):
                 mcus.append('mmu')
-            mode = 'parallel' if layout == 'u1-afc' else None
+            mode = 'parallel' if layout in ('u1-afc', 'u1-emu') else None
             t.run(layout, t.prepare(layout, mode),
                   BEGIN + MATERIALS + lines + END, mcus)
             if layout == 'u1-afc':

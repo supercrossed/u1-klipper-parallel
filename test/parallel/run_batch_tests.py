@@ -2,13 +2,17 @@
 # Step stream proof: background motion must not change the print
 #
 #   python3 test/parallel/run_batch_tests.py [--dict atmega2560.dict]
+#                                            [--klipper <other checkout>]
+#
+# With --klipper the added modules run inside another Klipper, for example
+# a current checkout of Klipper3d/klipper.
 #
 # Runs the real klippy in batch mode with and without background motion and
 # compares every step command (time and count) of the toolhead steppers X,
 # Y, Z and E.  "identical" means: not a single step moved in time.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, collections, json, os, re, shutil, subprocess, sys
+import argparse, collections, glob, json, os, re, shutil, subprocess, sys
 import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -59,20 +63,43 @@ CASES = collections.OrderedDict([
     ('stock move behind a background move',
      ([MS + 'BG=1 MOVE=100 SPEED=80', MS + 'MOVE=-50 SPEED=80'], [],
       'reference', False, {'PG1': (-50., LANE)})),
+    ('background move behind a stock move',
+     ([MS + 'MOVE=100 SPEED=80 SYNC=0', MS + 'BG=1 MOVE=-50 SPEED=80'], [],
+      'reference', False, {'PG1': (-50., LANE)})),
+    ('SET_POSITION behind a stock move',
+     ([MS + 'MOVE=100 SPEED=80 SYNC=0', MS + 'BG=1 SET_POSITION=0 MOVE=50'],
+      [], 'reference', False, {'PG1': (150., LANE)})),
 ])
 
 class Runner(object):
-    def __init__(self, python, dictfile, tmp):
+    def __init__(self, python, dictfile, tmp, other=None):
         self.python = python
+        self.klippy = os.path.join(ROOT, 'klippy')
         self.dict = dictfile
         self.tmp = tmp
         self.cfgdir = os.path.join(tmp, 'cfg')
         shutil.copytree(os.path.join(HERE, 'batch'), self.cfgdir)
-        sys.path.insert(0, os.path.join(ROOT, 'klippy'))
+        if other is not None:
+            self._use_other_klipper(other)
+        sys.path.insert(0, self.klippy)
         import msgproto
         self.parser = msgproto.MessageParser()
         with open(dictfile, 'rb') as f:
             self.parser.process_identify(f.read(), decompress=False)
+    def _use_other_klipper(self, other):
+        self.klippy = os.path.join(self.tmp, 'klippy')
+        shutil.copytree(os.path.join(other, 'klippy'), self.klippy,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        extras = os.path.join(ROOT, 'klippy', 'extras')
+        for f in glob.glob(os.path.join(extras, 'parallel_*.py')) + [
+                os.path.join(extras, 'background_stepper.py')]:
+            shutil.copy(f, os.path.join(self.klippy, 'extras'))
+        # Options that only Snapmaker's Klipper knows
+        for fn in glob.glob(os.path.join(self.cfgdir, '*.cfg')):
+            with open(fn) as f:
+                text = f.read()
+            with open(fn, 'w') as f:
+                f.write(re.sub(r'(?m)^max_\w+_extruder_num:.*\n', '', text))
     def run(self, cfg, lines):
         """Run klippy, return (log text, list of MCU messages)."""
         gcode = os.path.join(self.tmp, 'test.gcode')
@@ -84,7 +111,7 @@ class Runner(object):
         with open(gcode, 'w') as f:
             f.write('\n'.join(lines) + '\n')
         cmd = self.python + [
-            os.path.join(ROOT, 'klippy', 'klippy.py'),
+            os.path.join(self.klippy, 'klippy.py'),
             os.path.join(self.cfgdir, cfg), '-i', gcode, '-o', out,
             '-d', self.dict, '-l', log]
         res = subprocess.run(cmd, stdout=subprocess.PIPE,
@@ -144,6 +171,7 @@ def main():
                     " build (default: generated from the sources)")
     ap.add_argument('--python', default=sys.executable,
                     help="Python command that runs klippy")
+    ap.add_argument('--klipper', help="test with this Klipper checkout")
     ap.add_argument('--only', help="run only cases containing this text")
     opts = ap.parse_args()
     tmp = tempfile.mkdtemp()
@@ -152,9 +180,10 @@ def main():
         if dictfile is None:
             dictfile = os.path.join(tmp, 'test.dict')
             with open(dictfile, 'w') as f:
-                json.dump(make_test_dict.make_dict(), f)
+                json.dump(make_test_dict.make_dict(
+                    os.path.join(opts.klipper or ROOT, 'src')), f)
         runner = Runner(opts.python.split('|'), os.path.abspath(dictfile),
-                        tmp)
+                        tmp, opts.klipper)
         with open(os.path.join(HERE, 'batch', 'print.gcode')) as f:
             printed = f.read().splitlines()
         results, failed = {}, 0
@@ -169,6 +198,8 @@ def main():
                 print("     %s: %d toolhead step commands" % (name, steps))
                 failed += steps < 100
                 continue
+            paused = re.findall(r'Pausing toolhead to calculate (.*) phase',
+                                log)
             identical = all(s[p] == results[ref][p] for p in TOOLHEAD)
             ok = identical == same
             info = ["print %s" % ("identical" if identical else "CHANGED",)]
@@ -176,6 +207,9 @@ def main():
                 moved = net_steps(s[pin]) / steps_per_mm
                 ok = ok and abs(moved - mm) < 0.01
                 info.append("moved %.3f mm" % (moved,))
+            if paused:
+                ok = False
+                info.append("head stopped for " + ", ".join(paused))
             print("%s %s: %s" % ("PASS" if ok else "FAIL", name,
                                  ", ".join(info)))
             failed += not ok

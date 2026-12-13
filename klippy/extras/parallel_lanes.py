@@ -350,6 +350,7 @@ class ParallelHead(object):
         self.heat_timeout = config.getfloat('heat_timeout', 300., above=0.)
         self.loaded_lane = None
         self.needs_prime = False    # new lane loaded, not purged yet
+        self.cut = False            # filament was cut, can be pulled cold
         self.op = None
         self.lease = None
         self.lanes = []
@@ -365,6 +366,11 @@ class ParallelHead(object):
         th = self.printer.lookup_object('toolhead')
         ext = th.get_extruder()
         return getattr(ext, 'name', None) == self.extruder_name
+    def needs_active_unload(self, lane):
+        """Holds another lane that can only be unloaded by the active head
+        (a toolhead cutter works with the head picked up)."""
+        return (self.loaded_lane not in (None, lane) and not self.cut
+                and self.idle_unload in ('cut', 'none'))
     def get_lease(self):
         if self.lease is None:
             self.lease = self.mgr.pm.get_lease(self.extruder_name)
@@ -472,6 +478,7 @@ class ParallelHead(object):
             'op': self.op.name if self.is_busy() else "",
             'phase': self.op.phase if self.is_busy() else "",
             'needs_prime': self.needs_prime,
+            'cut': self.cut,
             'toolhead_sensor': (self.toolhead_sensor.get_state()
                                 if self.toolhead_sensor else None),
         }
@@ -633,6 +640,8 @@ class ParallelLanes(object):
         self.printer = config.get_printer()
         self.reactor = self.printer.get_reactor()
         self.pm = self.printer.load_object(config, 'parallel_motion')
+        from . import parallel_compat
+        parallel_compat.add_missing_toolhead_methods()
         self.gcode = self.printer.lookup_object('gcode')
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.auto_prepare = config.getboolean('auto_prepare', True)
@@ -659,6 +668,8 @@ class ParallelLanes(object):
             config, 'unload_gcode', '')
         self.load_template = gcode_macro.load_template(
             config, 'load_gcode', '')
+        self.leave_template = gcode_macro.load_template(
+            config, 'leave_gcode', '')
         self.arrival_template = gcode_macro.load_template(
             config, 'arrival_gcode', '')
         self.error_template = gcode_macro.load_template(
@@ -795,6 +806,7 @@ class ParallelLanes(object):
             for name, head in self.heads.items():
                 head.needs_prime = bool(heads.get(name, {}).get(
                     'needs_prime', False))
+                head.cut = bool(heads.get(name, {}).get('cut', False))
         except Exception:
             logging.exception("parallel_lanes: unable to read %s", path)
     def request_save(self):
@@ -808,7 +820,7 @@ class ParallelLanes(object):
                           'staged_travel': l.staged_travel,
                           'ref_travel': l.ref_travel}
                       for n, l in self.lanes.items()},
-            'heads': {n: {'needs_prime': h.needs_prime}
+            'heads': {n: {'needs_prime': h.needs_prime, 'cut': h.cut}
                       for n, h in self.heads.items()}}, indent=1)
         try:
             tmp = self.state_file + ".tmp"
@@ -1243,6 +1255,7 @@ class ParallelLanes(object):
     def _set_loaded(self, head, lane):
         head.loaded_lane = lane
         head.needs_prime = True
+        head.cut = False
         lane.ref_travel = None
         lane.loaded_by = 'parallel'
         lane.set_state(LANE_LOADED)
@@ -1251,6 +1264,7 @@ class ParallelLanes(object):
         self.notify(lane, lane.on_loaded_template)
     def _set_unloaded(self, head, lane):
         head.loaded_lane = None
+        head.cut = False
         if lane.compat is not None:
             lane.compat.note_unloaded(lane)
         self.notify(lane, lane.on_unloaded_template)
@@ -1302,6 +1316,9 @@ class ParallelLanes(object):
         op.set_phase("unload %s" % (old.name,))
         if head.idle_unload == 'none':
             raise LaneError("head %s holds %s and idle_unload is 'none'"
+                            % (head.name, old.name))
+        if head.idle_unload == 'cut' and not head.cut:
+            raise LaneError("head %s: the filament of %s is not cut"
                             % (head.name, old.name))
         v = self.materials.value
         head.residue = self.materials.describe(old)
@@ -1360,7 +1377,7 @@ class ParallelLanes(object):
             if lane.state == LANE_PARKED:
                 return self.stage_lane(lane)
             return None
-        if head.is_active():
+        if head.is_active() or head.needs_active_unload(lane):
             if self.stage_same_head and lane.state == LANE_PARKED:
                 return self.stage_lane(lane)
             return None
@@ -1434,6 +1451,11 @@ class ParallelLanes(object):
                 head.op.cancel_requested = True
                 raise self.printer.command_error(
                     "Timeout waiting for %s" % (head.op.name,))
+        if head.needs_active_unload(lane):
+            # It was not cut before it was parked: pick it up, then change
+            # the lane like on every active head
+            self._swap_head(head, lane, tool)
+            return self._change_same_head(head, lane, tool)
         if not (head.loaded_lane is lane and lane.state == LANE_LOADED):
             # Not prepared in time (or preparation failed) - run it now
             self.changes_inline += 1
@@ -1441,18 +1463,68 @@ class ParallelLanes(object):
             self._finish_op(op, "Unable to prepare %s" % (head.name,))
         else:
             self.changes_fast += 1
-        params = self._change_params(head, lane, tool)
-        prev = self.active_head()
-        self._run_template(self.change_template, params)
-        if prev is not None and prev is not head and \
-           prev.loaded_lane is not None:
-            # The old lane has to be free for background operations
-            self._unsync_lane(prev.loaded_lane)
+        if head.cut:
+            # Cut, but the plan changed and the lane stays: purge it again
+            head.cut = False
+            head.needs_prime = True
+        params = self._swap_head(head, lane, tool)
         if lane.sync_when_loaded:
             self._sync_lane(lane, head)
         self._run_template(self.arrival_template, params)
         self._note_primed(head)
         return 'fast'
+    def _swap_head(self, head, lane, tool):
+        params = self._change_params(head, lane, tool)
+        prev = self.active_head()
+        if prev is not None:
+            self._leave_head(prev, tool)
+            self._tell_framework(prev.loaded_lane, False)
+        self._run_template(self.change_template, params)
+        if prev is not None and prev is not head and \
+           prev.loaded_lane is not None:
+            # The old lane has to be free for background operations
+            self._unsync_lane(prev.loaded_lane)
+        self._tell_framework(head.loaded_lane, True)
+        return params
+    # Cut before the head is parked: a toolhead cutter needs the active head
+    def _next_use(self, head, tool):
+        """(tool, lane) that 'head' prints next, after the change to
+        'tool'."""
+        rest = self.sequence[self.seq_index + 1:]
+        if tool not in rest:
+            return None, None
+        for t in rest[rest.index(tool) + 1:]:
+            lane = self.tool_map.get(t)
+            if lane is not None and lane.head is head:
+                return t, lane
+        return None, None
+    def _leave_head(self, head, tool):
+        if head.idle_unload != 'cut' or not self.prepare_on_idle_heads:
+            return
+        next_tool, lane = self._next_use(head, tool)
+        if lane is None or lane.stage_only or \
+           not head.needs_active_unload(lane):
+            return
+        self._cut_head(head, lane, next_tool)
+    def _cut_head(self, head, lane, tool):
+        old = head.loaded_lane
+        params = self._change_params(head, lane, tool, old)
+        if not self._render(self.leave_template, params).strip():
+            raise self.printer.command_error(
+                "idle_unload: cut needs leave_gcode in [parallel_lanes]")
+        self._run_template(self.leave_template, params)
+        head.cut = True
+        self.request_save()
+    def _tell_framework(self, lane, active):
+        # Command context only: Happy Hare has to know which lane is in the
+        # printing head, and must not watch a lane that we move
+        if lane is not None and lane.compat is not None and \
+           not lane.stage_only and self.sync_framework:
+            lane.compat.note_active(lane, active)
+    def _release_parked_heads(self):
+        for head in self.heads.values():
+            if not head.is_active():
+                self._tell_framework(head.loaded_lane, False)
     def _change_same_head(self, head, lane, tool):
         if head.loaded_lane is lane:
             return 'noop'
@@ -1476,6 +1548,7 @@ class ParallelLanes(object):
             finally:
                 self._unsync_lane(old)
             pulled = max(0., e_pos - self._active_e_position())
+            self._tell_framework(old, False)
             self._set_unloaded(head, old)
             op = self.start_op(old, "park %s" % (old.name,), self._proc_park,
                                old, True, pulled)
@@ -1488,6 +1561,7 @@ class ParallelLanes(object):
                            self._proc_load_after_stage, lane)
         self._finish_op(op, "Load failed")
         self._push_into_head(head, lane, params)
+        self._tell_framework(lane, True)
         self._note_primed(head)
         return 'inline'
     def _active_e_position(self):
@@ -1614,6 +1688,10 @@ class ParallelLanes(object):
              "Set lane state / head loaded lane bookkeeping"),
             ('PARALLEL_HEAD_PREPARE', self.cmd_PARALLEL_HEAD_PREPARE,
              "Prepare a parked head with a lane in the background"),
+            ('PARALLEL_CUT', self.cmd_PARALLEL_CUT,
+             "Cut the filament of the active head (runs leave_gcode)"),
+            ('PARALLEL_SYNC_MMU', self.cmd_PARALLEL_SYNC_MMU,
+             "Tell Happy Hare what is loaded (after a print)"),
             ('PARALLEL_CANCEL', self.cmd_PARALLEL_CANCEL,
              "Cancel background lane operations"),
             ('PARALLEL_UNSTAGE_ALL', self.cmd_PARALLEL_UNSTAGE_ALL,
@@ -1633,6 +1711,7 @@ class ParallelLanes(object):
         self.debug("T%d -> %s" % (tool, res))
     def cmd_PARALLEL_PREPARE(self, gcmd):
         tool = self._get_tool(gcmd)
+        self._release_parked_heads()
         now = gcmd.get_int('NOW', 0) or gcmd.get_int('WAIT', 0)
         op = self.prepare(tool, defer=not now)
         if op is not None and gcmd.get_int('WAIT', 0) and self.can_pause:
@@ -1656,6 +1735,7 @@ class ParallelLanes(object):
         raw = gcmd.get('SEQ', '').replace(' ', '')
         seq = [int(x) for x in raw.split(',') if x != '']
         self.set_sequence(seq)
+        self._release_parked_heads()
         if gcmd.get_int('PREPARE', 1) and self.auto_prepare:
             self.prepare_next()
         self.debug("sequence set: %d tool changes" % (len(seq),))
@@ -1691,6 +1771,7 @@ class ParallelLanes(object):
             if other is not None and other is not lane:
                 other.set_state(LANE_PARKED)
             lane.head.loaded_lane = lane
+            lane.head.cut = False
             lane.loaded_by = 'parallel'
         elif lane.head.loaded_lane is lane:
             lane.head.loaded_lane = None
@@ -1704,9 +1785,26 @@ class ParallelLanes(object):
         if lane.stage_only:
             raise gcmd.error("lane %s is only staged by Klipper Parallel"
                              " (stage_only)" % (lane.name,))
+        if head.needs_active_unload(lane):
+            raise gcmd.error("head %s holds %s and it is not cut: pick up the"
+                             " head, then PARALLEL_CUT"
+                             % (head.name, head.loaded_lane.name))
+        self._release_parked_heads()
         op = self.start_prepare(head, lane)
         if gcmd.get_int('WAIT', 0) and self.can_pause:
             op.wait(self.wait_timeout)
+    def cmd_PARALLEL_CUT(self, gcmd):
+        head = self.active_head()
+        if head is None or head.loaded_lane is None:
+            raise gcmd.error("No lane is loaded in the active head")
+        self._cut_head(head, head.loaded_lane, self.current_tool)
+    def cmd_PARALLEL_SYNC_MMU(self, gcmd):
+        # After the print.  The active head last: Happy Hare knows only one
+        # loaded gate
+        for head in sorted(self.heads.values(), key=lambda h: h.is_active()):
+            lane = head.loaded_lane
+            if lane is not None and not lane.is_busy():
+                self._tell_framework(lane, True)
     def cmd_PARALLEL_CANCEL(self, gcmd):
         # PLAN=1: forget the upcoming tool changes, but let operations that
         # already run finish
@@ -1757,9 +1855,10 @@ class ParallelLanes(object):
                     self.changes_inline)]
         for n, h in self.heads.items():
             st = h.get_status(eventtime)
-            lines.append("  head %s (%s): loaded=%s active=%s %s"
+            lines.append("  head %s (%s): loaded=%s%s active=%s %s"
                          % (n, h.extruder_name, st['loaded_lane'] or '-',
-                            st['active'], st['op']))
+                            " (cut)" if h.cut else "", st['active'],
+                            st['op']))
         for n in self.lane_order:
             l = self.lanes[n]
             lines.append("  lane %s -> %s tools=%s state=%s %s%s"
