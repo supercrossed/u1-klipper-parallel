@@ -236,14 +236,15 @@ and waits return immediately). Use the simulation harness for those.
 | Lanes, preload, cutting, materials, slicer script | simulation and unit tests pass |
 | Happy Hare 4.2.0 | the real code loads and is told the right state in batch mode. The moves are tested with a stand-in |
 | AFC (`main`, December 2026) | the real code was run in batch mode by hand. The unit tests use a stand-in, there is no CI job with the real AFC |
-| `scripts/install_parallel.sh` | the CI job `current-klipper` tests it, **not run yet** (needs Linux) |
-| GitHub workflows, firmware image | written, **not run yet** before the first push |
+| `scripts/install_parallel.sh` | the CI job `current-klipper` runs it on Linux, passes |
+| OrcaSlicer machine G-code (U1) | the Klipper Parallel start runs in the simulated U1, with stand-ins for the U1's own macros. AFC and Happy Hare: only checked that every U1 command exists |
+| GitHub workflows, firmware image | both run and pass, the two images are built. **Not flashed yet** |
 | Any real printer | **not run yet**. Test plan: `docs/Parallel_Testing.md` |
 
 * Keep the docs simple: short sentences, the general use first, the U1 as
   the example.
 * Next steps:
-  1. Push, let both workflows run, fix what fails, test the image.
+  1. Flash and test the image.
   2. Work through `docs/Parallel_Testing.md` on the U1, then the cube with
      the reference setup. Measure the distances in `lanes/u1-emu.cfg`: the
      values there are guesses.
