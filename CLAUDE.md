@@ -182,6 +182,10 @@ All of these are also VS Code tasks (**Terminal → Run Task → Parallel: …**
 against a fake printer with a filament path model (sensors toggle when
 filament tips cross them). Extend it for new lane logic.
 
+The U1's Klipper does not compile `klippy/chelper/c_helper.so` by itself, the
+firmware brings it along. The tests build it (`build_c_helper()` in
+`make_test_dict.py`).
+
 The upstream U1 test suite (`scripts/test_klippy.py`) is broken by
 Snapmaker's own changes (requires `max_logical_extruder_num` etc.). Use the
 `test/parallel/batch/*.cfg` configs as the model for U1 batch configs.

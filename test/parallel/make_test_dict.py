@@ -9,14 +9,29 @@
 # numbering differs from a real build - use the result for tests only.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import glob, json, os, re, signal, subprocess, sys
+import glob, json, os, re, runpy, signal, subprocess, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 PORTS = 'ABCDEFGH JKL'
 
+def build_c_helper(klippy):
+    """Snapmaker's Klipper does not compile its C helper, the firmware of the
+    U1 contains it."""
+    folder = os.path.join(klippy, 'chelper')
+    if os.name != 'posix' or \
+       os.path.exists(os.path.join(folder, 'c_helper.so')):
+        return
+    m = runpy.run_path(os.path.join(folder, '__init__.py'))
+    args = (m['COMPILE_ARGS'] % (m['DEST_LIB'], ' '.join(m['SOURCE_FILES'])))
+    subprocess.check_call('%s %s' % (m['GCC_CMD'], args), shell=True,
+                          cwd=folder)
+
 def run_klippy(cmd, log, timeout=120):
     """Run klippy to its end.  If it hangs: show the stack of every thread
     and the log."""
+    for arg in cmd:
+        if os.path.basename(arg) == 'klippy.py':
+            build_c_helper(os.path.dirname(arg))
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT,
                             env=dict(os.environ, PYTHONFAULTHANDLER='1'))
