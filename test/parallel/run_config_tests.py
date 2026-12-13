@@ -198,11 +198,15 @@ KNOWN = ['SET_VELOCITY_LIMIT', 'MOVE_TO_XY_IDLE_POSITION_EXTRUDER',
 NOT_IN_SOURCES = ['PICK_EXTRUDER', 'SET_PRINT_AUTO_BED_LEVELING',
                   'SET_TIME_LAPSE_CAMERA']
 
-def slicer_gcode(name, **changes):
+def slicer_gcode(name, enable=(), **changes):
     """One of the files with its placeholders filled in"""
     values = dict(SLICER, **changes)
     with open(os.path.join(CONFIG, 'orcaslicer', name)) as f:
         text = f.read()
+    # Lines a user activates
+    for line in enable:
+        assert '\n;' + line + '\n' in text, line
+        text = text.replace('\n;' + line + '\n', '\n' + line + '\n')
     lines, use, done = [], True, False
     for line in text.splitlines():
         m = re.match(r'\{(if|elsif|else|endif)\s*(.*)\}$', line)
@@ -356,6 +360,76 @@ class Tester(object):
             print(tail[-3000:])
         return text
 
+def macro_commands(lines, printer, sections):
+    """The commands of these lines, with the START_PRINT macros unrolled"""
+    import jinja2, shlex
+    env = jinja2.Environment('{%', '%}', '{', '}')
+    res = []
+    for line in lines:
+        line = line.split(';')[0].strip()
+        if not line:
+            continue
+        name, _, raw = line.partition(' ')
+        if name not in sections:
+            res.append(' '.join(line.split()))
+            continue
+        params = dict(p.split('=', 1) for p in shlex.split(raw))
+        # Parameters reach the macro in upper case
+        params = {k.upper(): v for k, v in params.items()}
+        text = env.from_string(sections[name]).render(
+            params=params, rawparams=raw, printer=printer)
+        res += macro_commands(text.splitlines(), printer, sections)
+    return res
+
+def test_simple_start():
+    """The short start G-code does the same as the long one"""
+    with open(os.path.join(CONFIG, 'user', 'print_start.cfg')) as f:
+        text = re.sub(r'(?m)^\s*#.*\n', '', f.read())
+    sections = {}
+    for m in re.finditer(
+            r'(?ms)^\[gcode_macro (\w+)\]\n(.*?)(?=^\[|\Z)', text):
+        sections[m.group(1)] = m.group(2).split('gcode:', 1)[1]
+    settings = {'spool_toolheads': [], 'wait_before_mesh': False,
+                'mmu_pick': 'PICK_EXTRUDER'}
+    # Everything turned on, and the same lines in the long file
+    settings_on = dict(settings, spool_toolheads=[0, 1, 3],
+                       wait_before_mesh=True)
+    lines_on = ['SM_PRINT_%s EXTRUDER=%d' % (cmd, i) for i in (0, 1, 3)
+                for cmd in ('AUTO_FEED', 'FLOW_CALIBRATE')] + ['PARALLEL_WAIT']
+    failed = 0
+    for name, settings, enable in (
+            ('parallel', settings, []), ('parallel', settings_on, lines_on),
+            ('afc', settings, []), ('happy-hare', settings, [])):
+        printer = {'gcode_macro _START_PRINT_VARS': settings}
+        for plate in ('Textured PEI Plate', 'High Temp Plate'):
+            for temp in (40, 60, 90):
+                lists = []
+                for end in ('', '-simple'):
+                    cmds = macro_commands(slicer_gcode(
+                        'u1-%s-start%s.gcode' % (name, end),
+                        enable if not end else (), curr_bed_type=plate,
+                        min_vitrification_temperature=temp), printer, sections)
+                    cmds = [re.sub(r'^T(\d+)$', r'PARALLEL_TOOL_CHANGE T=\1', c)
+                            for c in cmds]
+                    home = [c.split()[0] for c in cmds].index('G28')
+                    # Before the homing the order does not matter.  M104 S0
+                    # only tells OrcaSlicer not to heat
+                    lists.append((sorted(c for c in cmds[:home]
+                                         if c != 'M104 S0'), cmds[home:]))
+                a, b = lists
+                # The modes are set again in the file, see there
+                ok = a[0] == b[0] and a[1] + ['G90', 'M83'] == b[1] \
+                    and len(a[1]) > 40
+                if not ok:
+                    failed += 1
+                    print("FAIL simple start %s (%s, %d)" % (name, plate, temp))
+                    import difflib
+                    print('\n'.join(difflib.unified_diff(
+                        a[0] + a[1], b[0] + b[1], lineterm='', n=1)))
+    if not failed:
+        print("PASS simple print start is the same as the standard one")
+    return failed
+
 def test_slicer_gcode(t):
     """The start G-code and two changes through the slicer script into
     Klipper.  The first tool is picked up before Z is homed."""
@@ -375,8 +449,15 @@ def test_slicer_gcode(t):
     with open(cfg, 'w') as f:
         f.write(text.replace('[fake_sensor]\nnames: ',
                              '[fake_sensor]\nnames: print_task_config, '))
-    lines = start['parallel'] + ['G1 X50 Y50 E1 F3000', 'T0',
-                                 'G1 X60 Y50 E1', 'T1', 'G1 X50 Y50 E1']
+    for name, gcode in (
+            ('orcaslicer', start['parallel']),
+            ('orcaslicer, simple print start',
+             slicer_gcode('u1-parallel-start-simple.gcode'))):
+        run_slicer_gcode(t, name, cfg, gcode)
+
+def run_slicer_gcode(t, name, cfg, start):
+    lines = start + ['G1 X50 Y50 E1 F3000', 'T0',
+                     'G1 X60 Y50 E1', 'T1', 'G1 X50 Y50 E1']
     fn = os.path.join(t.tmp, 'slicer.gcode')
     with open(fn, 'w') as f:
         f.write('\n'.join(lines) + '\n')
@@ -389,7 +470,7 @@ def test_slicer_gcode(t):
     assert any('SEQ=1,0,1 ' in l for l in lines), "wrong tool order"
     # Head 1 and then head 0 are primed once, by the U1's own command.  The
     # second "1" is the line of the start G-code (the U1 ignores it)
-    t.run('orcaslicer', cfg, ['_PRINT_START_PARALLEL', loaded('gate0')]
+    t.run(name, cfg, ['_PRINT_START_PARALLEL', loaded('gate0')]
           + lines + END, ['addon'],
           r'(?s)^(?!.*Unknown command|.*Traceback).*PREEXTRUDE 1\b'
           r'.*PREEXTRUDE 1\b.*PREEXTRUDE 0\b(?!.*PREEXTRUDE)')
@@ -435,6 +516,7 @@ def main():
                       BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,
                       "only staged by Klipper Parallel")
         if opts.only in 'orcaslicer' and not opts.klipper:
+            t.failed += test_simple_start()
             test_slicer_gcode(t)
         if opts.only in 'examples':
             cfg = t.prepare('u1-steppers')

@@ -53,6 +53,9 @@ T_RE = re.compile(r"^\s*T(\d+)(?:\s+\w+=\S*)*\s*(;.*)?$")
 # Happy Hare loads the first tool with a macro
 HH_SETUP_RE = re.compile(r"^\s*MMU_START_SETUP\b[^;]*?\bINITIAL_TOOL=(\d+)")
 HH_LOAD_RE = re.compile(r"^\s*MMU_START_LOAD_INITIAL_TOOL\b")
+# So do the print start macros in config/parallel/user/print_start.cfg
+START_RE = re.compile(r"^\s*START_PRINT_(?:PARALLEL|AFC|HAPPY_HARE)\b[^;]*?"
+                      r"\bTOOL=(\d+)")
 G_RE = re.compile(r"^\s*([GM])(\d+)(?:\.\d+)?\b(.*)$", re.IGNORECASE)
 PARAM_RE = re.compile(r"([A-Za-z])\s*(-?[\d.]+(?:[eE][-+]?\d+)?)")
 # How far before a tool change the printer is told when it happens (s)
@@ -295,9 +298,13 @@ def scan(path, accel, max_v):
             m = HH_SETUP_RE.match(line)
             if m:
                 hh_initial = int(m.group(1))
-            elif HH_LOAD_RE.match(line) and hh_initial is not None \
-                 and not changes:
-                changes.append(ToolChange(0, n, hh_initial, est.time))
+            first = START_RE.match(line)
+            if first:
+                first = int(first.group(1))
+            elif HH_LOAD_RE.match(line):
+                first = hh_initial
+            if first is not None and not changes:
+                changes.append(ToolChange(0, n, first, est.time))
                 changes[0].is_macro = True
             dt, info = est.feed_line(line)
             if info is not None and info['kinematic'] and not info['arc'] \

@@ -108,6 +108,7 @@ extended → klipper*.
 | `parallel/user/variables.cfg` | who does the tool changes, where to purge |
 | `parallel/user/materials.cfg` | temperatures and times, see [Materials](Parallel_Materials.md) |
 | `parallel/user/hooks.cfg` | only if you want your own G-Code or have a cutter |
+| `parallel/user/print_start.cfg` | only with the [simple start G-code](Parallel_Slicer.md#standard-or-simple-start-g-code) |
 
 The [table at the top](#what-do-i-need-for-my-printer) says which layout and
 which `tool_changes` you need.

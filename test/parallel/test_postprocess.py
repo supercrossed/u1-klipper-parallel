@@ -164,6 +164,21 @@ class PostProcessTest(unittest.TestCase):
         for line in ('MMU_START_LOAD_INITIAL_TOOL', 'T2',
                      'T1 SLICER_RETRACTION=0.8'):
             self.assertIn(line, L)
+    def test_simple_print_start(self):
+        # The macro loads the first filament, OrcaSlicer may repeat the T
+        self.write('PRINT_START', 'M104 T2 S140',
+                   'START_PRINT_PARALLEL TOOL=2 TEMP=220 PLATE="High Temp Plate"',
+                   'T2', 'G1 X10 E1 F600', 'T1', 'G1 X20 E1')
+        r = run('--replace-t', self.g)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        L = self.lines()
+        self.assertTrue(any(l.startswith('PARALLEL_SET_SEQUENCE SEQ=2,1 ')
+                            for l in L), L)
+        self.assertIn('START_PRINT_PARALLEL TOOL=2 TEMP=220'
+                      ' PLATE="High Temp Plate"', L)
+        self.assertEqual([l for l in L if l.startswith('PARALLEL_TOOL_CH')],
+                         ['PARALLEL_TOOL_CHANGE T=2',
+                          'PARALLEL_TOOL_CHANGE T=1'])
     def test_idempotent(self):
         run(self.g)
         first = open(self.g).read()

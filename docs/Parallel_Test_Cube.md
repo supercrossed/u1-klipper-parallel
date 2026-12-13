@@ -55,7 +55,8 @@ a preload. With thinner bands the change would have to wait.
 
 1. Set up the printer profile as in [OrcaSlicer settings](Parallel_Slicer.md):
    7 extruders, script with `--replace-t`, and the machine G-code files
-   `u1-parallel-start` and `u1-parallel-change`.
+   `u1-parallel-start` (or `u1-parallel-start-simple`) and
+   `u1-parallel-change`.
 2. Choose filaments 1, 2, 5, 6 and 7 and give them the colours of your
    spools. All are PLA. Filaments 3 and 4 (T2, T3) are not used.
 3. Right-click the plate: *Add Primitive → Cube*. Scale it to

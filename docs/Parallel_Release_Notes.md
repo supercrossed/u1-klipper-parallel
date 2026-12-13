@@ -1,9 +1,26 @@
-# Klipper Parallel v0.1.0-alpha
+# Klipper Parallel v0.1.1-alpha
 
-First public version. **Early alpha: tested in simulation and in real Klipper
+**Early alpha: tested in simulation and in real Klipper
 batch mode, not yet on a real Snapmaker U1.** Use it only if you are ready to
 stop the printer by hand, and follow `docs/Parallel_Testing.md` step by step
 before you print.
+
+## New since v0.1.0-alpha
+
+* **Simple print start for the U1.** OrcaSlicer calls one macro, homing,
+  cleaning and bed mesh are in `user/print_start.cfg` on the printer. The long
+  start G-code, like Snapmaker ships it, is still there. Take one of the two
+* Fixed: the slicer script could throw a lane out of a parked toolhead
+  although the next change needed it
+* Fixed: an `MMU_UNLOAD` or an unload by AFC was not noticed if Klipper
+  Parallel had loaded the lane
+* The docs now have one table that says what you need for your hardware, and
+  one that says which G-code belongs into OrcaSlicer (set A, B or C)
+* Same words everywhere: toolhead, lane, T number
+
+**Update from v0.1.0-alpha:** your config files stay as they are. Only for
+the simple print start: copy `user/print_start.cfg` into your `parallel/user/`
+folder and add `[include parallel/user/print_start.cfg]` to `parallel.cfg`.
 
 ## What is in it
 

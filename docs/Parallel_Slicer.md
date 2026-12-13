@@ -83,7 +83,8 @@ whole file. The files are also on the printer, in `parallel/orcaslicer/`.
 |---|---|---|---|
 | `tool_changes` in `user/variables.cfg` | `parallel` | `framework` | `framework` |
 | Script (step 1) | with `--replace-t` | without `--replace-t` | without `--replace-t` |
-| Machine start G-code | [u1-parallel-start](../config/parallel/orcaslicer/u1-parallel-start.gcode) | [u1-afc-start](../config/parallel/orcaslicer/u1-afc-start.gcode) | [u1-happy-hare-start](../config/parallel/orcaslicer/u1-happy-hare-start.gcode) |
+| Machine start G-code, **standard** | [u1-parallel-start](../config/parallel/orcaslicer/u1-parallel-start.gcode) | [u1-afc-start](../config/parallel/orcaslicer/u1-afc-start.gcode) | [u1-happy-hare-start](../config/parallel/orcaslicer/u1-happy-hare-start.gcode) |
+| or **simple** | [u1-parallel-start-simple](../config/parallel/orcaslicer/u1-parallel-start-simple.gcode) | [u1-afc-start-simple](../config/parallel/orcaslicer/u1-afc-start-simple.gcode) | [u1-happy-hare-start-simple](../config/parallel/orcaslicer/u1-happy-hare-start-simple.gcode) |
 | Change filament G-code | [u1-parallel-change](../config/parallel/orcaslicer/u1-parallel-change.gcode) | [afc-change](../config/parallel/orcaslicer/afc-change.gcode) | [happy-hare-change](../config/parallel/orcaslicer/happy-hare-change.gcode) |
 | Machine end G-code | keep the standard | keep the standard | `MMU_END` in front of the standard |
 | After layer change | keep the standard | keep the standard | add `MMU_UPDATE_HEIGHT` |
@@ -96,10 +97,38 @@ The start files are the U1 profile plus the start lines of those guides.
 `u1-parallel-change` is the change G-code of the U1 profile, without the
 parts that Klipper Parallel does itself.
 
-**Why is the start G-code so long?** It is like this in the standard U1
-profile, which has about 120 lines. Snapmaker's `PRINT_START` macro only
-resets a few values. Homing, nozzle cleaning, the plate check and the bed mesh
-are written in the slicer profile, not in a Klipper macro.
+### Standard or simple start G-code?
+
+Take **one** of the two. The printer does the same with both.
+
+| | Standard | Simple |
+|---|---|---|
+| In OrcaSlicer | about 120 lines, like the U1 profile from Snapmaker | about 30 lines, one of them calls a macro |
+| Homing, nozzle cleaning, bed mesh, start line | in OrcaSlicer | in `user/print_start.cfg` on the printer |
+| You want to change something | in OrcaSlicer, then slice again | on the printer, then restart Klipper |
+| *Cancel* during the start | works after the current command | works after the whole start. Use the emergency stop if something is wrong |
+
+The standard one is long because Snapmaker's `PRINT_START` macro only resets
+a few values. Everything else is in the slicer profile.
+
+The simple one needs this line in `parallel.cfg` (new installations have it):
+
+```ini
+[include parallel/user/print_start.cfg]
+```
+
+| Set | Macro in `user/print_start.cfg` | Settings in `_START_PRINT_VARS` |
+|---|---|---|
+| A | `START_PRINT_PARALLEL` | `variable_spool_toolheads`, `variable_wait_before_mesh` |
+| B | `START_PRINT_AFC` | none |
+| C | `START_PRINT_HAPPY_HARE` | `variable_mmu_pick` |
+
+Do not remove the other lines of the simple file. The U1 reads `PRINT_START`,
+`SET_PURIFIER_MODE`, `G90` and `M83` directly from the print file to continue
+after a power loss. That recovery is **not tested** with Klipper Parallel,
+with neither of the two.
+
+### What else to know about the files
 
 "Keep the standard" means: do not change what the U1 profile has there.
 
@@ -113,8 +142,9 @@ from your lane layout if that is a toolhead swap or a lane change.
 
 | Where | What to set |
 |---|---|
-| OrcaSlicer, machine G-code | set **A**: `u1-parallel-start` and `u1-parallel-change`, nothing else |
-| `u1-parallel-start` | remove the `;` in front of the two lines for `EXTRUDER=0`, `EXTRUDER=1` and `EXTRUDER=3` |
+| OrcaSlicer, machine G-code | set **A**: `u1-parallel-start` (or `u1-parallel-start-simple`) and `u1-parallel-change`, nothing else |
+| Standard start G-code | remove the `;` in front of the two lines for `EXTRUDER=0`, `EXTRUDER=1` and `EXTRUDER=3` |
+| or simple start G-code | `variable_spool_toolheads: [0, 1, 3]` in `user/print_start.cfg` |
 | OrcaSlicer, number of extruders | 7 |
 | Script | `--replace-t --lookahead 2 --printer-cfg .../lanes/u1-emu.cfg` |
 | Printer config | `lanes/u1-emu.cfg`, changed for [toolhead 2](Parallel_AFC_HappyHare.md#the-mmu-is-on-another-toolhead) |
@@ -127,10 +157,9 @@ from your lane layout if that is a toolhead swap or a lane change.
 
 ### What is different from the standard U1 profile
 
-The files are made from the standard U1 profile of OrcaSlicer plus the start
-G-code of the AFC and Happy Hare guides. The standard start G-code feeds, calibrates and primes every toolhead before the
-print. With an MMU this would load and unload filament for minutes, or use
-the wrong feeder.
+Snapmaker's own start G-code feeds, calibrates and primes every toolhead
+before the print. With an MMU this would load and unload filament for minutes,
+or use the wrong feeder.
 
 | Part of the profile | A: Klipper Parallel | B: AFC | C: Happy Hare |
 |---|---|---|---|
@@ -153,8 +182,12 @@ SM_PRINT_FLOW_CALIBRATE EXTRUDER=0
 
 Leave the `;` for toolheads with an MMU or with more than one lane.
 
+With `u1-parallel-start-simple` write the toolheads into
+`user/print_start.cfg` instead: `variable_spool_toolheads: [0]`.
+
 **Set C, with Happy Hare on another toolhead than toolhead 0:** change `PICK_EXTRUDER` in
-the start G-code, for example to `PICK_EXTRUDER1` for toolhead 1.
+the start G-code, for example to `PICK_EXTRUDER1` for toolhead 1. With the
+simple start G-code it is `variable_mmu_pick` in `user/print_start.cfg`.
 
 ### The general version, for every other printer
 

@@ -80,7 +80,7 @@ reaches it. Klipper Parallel follows that rule directly.
 | `klippy/extras/parallel_lane.py`, `parallel_head.py` | thin `load_config_prefix` shims for the sections |
 | `klippy/extras/parallel_compat.py` | runtime hooks: U1 defaults, AFC (`main`, December 2026) and Happy Hare (4.2.0, v3 fallback): staging credit for their next load, busy checks, filament data |
 | `scripts/parallel_preload.py` | slicer post-processor **and** Moonraker component (`load_component`) **and** chained Moonraker metadata wrapper (`--pp-chain`) |
-| `config/parallel/` | `parallel.cfg` (main file), `user/` (what users edit: variables, materials, hooks), `lanes/` (one per hardware layout), `core/` (U1 heads, macros), `orcaslicer/` (machine G-code: the standard U1 profile merged with Klipper Parallel, AFC, Happy Hare), `examples/` (manual stepper, toolchanger with current Klipper) |
+| `config/parallel/` | `parallel.cfg` (main file), `user/` (what users edit: variables, materials, hooks), `lanes/` (one per hardware layout), `core/` (U1 heads, macros), `orcaslicer/` (machine G-code: the standard U1 profile merged with Klipper Parallel, AFC, Happy Hare. `*-start-simple.gcode` calls the macros in `user/print_start.cfg` instead, both versions have to do the same), `examples/` (manual stepper, toolchanger with current Klipper) |
 | `scripts/install_parallel.sh` | links the modules into a normal Klipper installation |
 | `scripts/u1/build_extended_mod.sh` | generates `overlays/mods/supercrossed/` for the extended firmware (additive files only, no patches) |
 | `scripts/u1/install_over_ssh.sh` | dev install onto a U1 running the extended firmware |
@@ -162,6 +162,8 @@ parked, and its runout monitoring is off during that time.
   prints next. The slicer script may ask for a later one
   (`ScriptPrepareTest`).
 * Happy Hare 4 names its files per unit: `mmu/base/mmu_hardware_unit0.cfg`.
+* No digits in macro names (`U1_START` arrives as the command `U1`): Klipper
+  splits a command at the first digit.
 * Python 3 (U1 uses 3.x); match upstream Klipper style (4 spaces, 80 cols).
 
 ## How to test
@@ -183,7 +185,7 @@ Which test for which change:
 | AFC / Happy Hare code | `test_compat.py`, `run_happy_hare_test.py` |
 | materials, preheating | `test_material.py` |
 | slicer script | `test_postprocess.py` |
-| machine G-code in `orcaslicer/` | `run_config_tests.py --only orcaslicer`: runs it through the script into klippy |
+| machine G-code in `orcaslicer/` | `run_config_tests.py --only orcaslicer`: runs it through the script into klippy and compares the standard with the simple start |
 | macros or config files | `run_config_tests.py`. A new lane layout has to be added there |
 | commands or options | update `docs/Parallel_Commands.md` and `docs/Parallel_Config_Reference.md` |
 
@@ -223,6 +225,10 @@ and waits return immediately). Use the simulation harness for those.
 * OrcaSlicer's U1 profiles (`Snapmaker U1 (0.x nozzle)`) override the machine
   G-code of `fdm_U1`. Start G-code 20260128, change filament 20260607, end
   20260605. If they change, merge the changes into `orcaslicer/`.
+* Power loss recovery (`virtual_sdcard.py`) reads `PRINT_START`,
+  `SET_PURIFIER_MODE`, `G90`, `M83`, `T<n>` and others from the print file, not
+  from macros. They have to stay in the slicer G-code. Recovery with
+  `PARALLEL_TOOL_CHANGE` is not tested.
 * Stock macros that move filament by themselves: `SM_PRINT_AUTO_FEED`,
   `SM_PRINT_FLOW_CALIBRATE`, `SM_PRINT_PREEXTRUDE_FILAMENT` (once per tool and
   print, also called by `_PARALLEL_ARRIVAL`),
@@ -236,7 +242,7 @@ and waits return immediately). Use the simulation harness for those.
 
 ## Status / what is open
 
-* v0.1.0-alpha, December 2026.
+* v0.1.1-alpha, December 2026.
 
 | What | State |
 |---|---|
