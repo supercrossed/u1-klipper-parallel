@@ -20,6 +20,33 @@ lane motors, is the worked example in this repository.
 > **Experimental.** Tested in simulation and in real Klipper batch mode, but
 > **not yet on a real U1**. Follow the [test plan](docs/Parallel_Testing.md).
 
+## About: what happens during a print
+
+Example: toolhead 0 has one spool. Toolhead 1 has a 4 lane MMU (EMU) and a
+filament cutter. The slicer's file tells the printer the order of all tools.
+
+| | Toolhead 0 | Toolhead 1 | MMU |
+|---|---|---|---|
+| **1. Preload** | prints | parked. Heats up, takes lane 3 into its gears, cools down a bit so it does not ooze | feeds lane 3 to the head |
+| **2. Shortly before the change** | prints | heats up to the print temperature | |
+| **3. Change** | parks | is picked up, purges, prints | |
+| **4. Lane 3 is done** | | cuts the filament, because it needs another lane next time, and parks | |
+| **5. Next tool** | is picked up, prints | parked. The cut filament is pulled out | pulls lane 3 back, then feeds the next lane |
+
+Then it starts again at step 1. Steps 1, 2 and 5 run **while the other
+toolhead prints**. The print only waits for the cut, the head swap and the
+purge, not for unloading and loading.
+
+* Without a cutter, the parked toolhead heats up and pulls the filament out
+  hot.
+* The next lane needs another toolhead to print in between. If two lanes of
+  the **same** toolhead follow each other, it has to unload and load while
+  the print waits.
+* If a preload is not finished in time, the change waits for it.
+* Any number of lanes can feed one toolhead. Each lane needs its own motor.
+
+Try it with the [multicolour cube](docs/Parallel_Test_Cube.md).
+
 ## What it can do
 
 | You want to | Use | Guide |

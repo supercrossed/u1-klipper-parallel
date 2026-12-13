@@ -84,6 +84,10 @@ extended → klipper*.
 | `u1-happy-hare.cfg` | Happy Hare changes the tools, experimental, see the same page |
 | `u1-emu.cfg` | one MMU with Happy Hare (EMU) on head 1, one spool on each other head = 7 colours, experimental, [see here](Parallel_AFC_HappyHare.md#one-mmu-on-one-head-with-a-filament-cutter) |
 
+The layouts are examples. One head can have any number of lanes, for example
+an 8 lane MMU on head 1: add one `[parallel_lane]` block per lane with the
+same `head:` and a free tool number. Every lane needs its own motor.
+
 Restart Klipper, then run `PARALLEL_STATUS`. It lists four heads and your
 lanes.
 

@@ -4,6 +4,11 @@
 head.** The worked example is the Snapmaker U1 with an MMU: the next
 filament is loaded into a parked toolhead while another one prints.
 
+In short: toolhead 0 prints, and the MMU loads the next lane into the parked
+toolhead 1. The change is a head swap. When toolhead 1 is done, it cuts the
+filament and parks. While the next toolhead prints, the MMU pulls the old lane
+out and loads the next one.
+
 > Early alpha. Not tested on a real U1 yet.
 
 **Start here**
