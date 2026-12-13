@@ -29,6 +29,7 @@ lane motors, is the worked example in this repository.
 | Turn the extruder of a parked toolhead | `BG_EXTRUDER_MOVE` | [Move a motor mid-print](docs/Parallel_Motion.md) |
 | Preload filament into a parked toolhead | `[parallel_lane]` and the config folder | [U1 setup](docs/Parallel_U1_Setup.md) |
 | Set temperatures and timing per filament | `[parallel_material]` | [Materials and preload](docs/Parallel_Materials.md) |
+| Cut the filament before a head is parked, and let the MMU load the next one | `idle_unload: cut` | [One MMU on one head](docs/Parallel_AFC_HappyHare.md#one-mmu-on-one-head-with-a-filament-cutter) |
 | Combine it with AFC or Happy Hare | `driver: afc` / `driver: happy_hare` | [AFC and Happy Hare](docs/Parallel_AFC_HappyHare.md) |
 
 ## Start here
@@ -63,7 +64,7 @@ Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
 |---|---|---|
 | Move motors in the background | yes, with every MCU board | yes |
 | Preload lanes and parked toolheads | yes, you write the tool change G-Code ([example](config/parallel/examples/mainline-toolchanger.cfg)) | yes, configs are ready |
-| AFC, Happy Hare 4 | the code is the same, not tested yet | AFC yes, Happy Hare experimental |
+| AFC, Happy Hare 4 | should work, not tested yet | tested in simulation, Happy Hare is experimental |
 | Firmware image | not needed | yes |
 
 ## Documentation
@@ -73,6 +74,7 @@ Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
 * [OrcaSlicer settings and machine G-code](docs/Parallel_Slicer.md)
 * [Materials, preheating and tuning a preload](docs/Parallel_Materials.md)
 * [AFC and Happy Hare: which files to change](docs/Parallel_AFC_HappyHare.md)
+* [Test print: multicolour cube](docs/Parallel_Test_Cube.md)
 * [Commands](docs/Parallel_Commands.md) and [config options](docs/Parallel_Config_Reference.md)
 * [How it works](docs/Parallel_Operations.md)
 * [Test plan for real hardware](docs/Parallel_Testing.md)
@@ -83,6 +85,7 @@ Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
 for t in test/parallel/test_*.py; do python3 $t; done   # simulation, unit tests
 python3 test/parallel/run_batch_tests.py                # print is identical, step by step
 python3 test/parallel/run_config_tests.py               # every example config loads
+python3 test/parallel/run_happy_hare_test.py <Happy Hare folder>   # with the real Happy Hare
 ```
 
 ## Where the code comes from

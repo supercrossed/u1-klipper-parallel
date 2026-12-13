@@ -14,6 +14,7 @@ filament is loaded into a parked toolhead while another one prints.
 * [Materials, preheating and tuning a preload](Parallel_Materials.md)
 * [AFC and Happy Hare: which files to change](Parallel_AFC_HappyHare.md)
 * [Test plan](Parallel_Testing.md)
+* [Test print: multicolour cube](Parallel_Test_Cube.md)
 
 **Look up**
 

@@ -43,7 +43,7 @@ Linux:    /usr/bin/python3 "/path/to/parallel_preload.py" --replace-t --lookahea
 
 | Who changes the tools | Use |
 |---|---|
-| Klipper Parallel (own lane motors, U1 feeders, AFC with `tool_changes: parallel`) | `--replace-t` |
+| Klipper Parallel (own lane motors, U1 feeders, AFC or Happy Hare with `tool_changes: parallel`) | `--replace-t` |
 | AFC or Happy Hare (`tool_changes: framework`) | leave it out |
 
 ## 2. Machine G-code
@@ -98,7 +98,7 @@ G-code yourself:
 
 ### Change filament G-code
 
-Leave it **empty**. OrcaSlicer then writes a plain `T4` line, which the
+Leave it **empty**, also with Happy Hare or AFC. OrcaSlicer then writes a plain `T4` line, which the
 script looks for. Remove unload, load or purge commands from other MMU
 guides, the macros do this.
 
@@ -124,6 +124,15 @@ No change (`M601` for pause).
 
 **Extruder number = tool + 1.** Extruder 1 in OrcaSlicer is `T0`.
 
+Which head prints which tool is in your lane layout (`tools:`):
+
+| Layout | Extruders | Head 0 | Head 1 | Head 2 | Head 3 |
+|---|---|---|---|---|---|
+| `u1-steppers.cfg`, `u1-native-plus-stepper.cfg` | 8 | T0, T4 | T1, T5 | T2, T6 | T3, T7 |
+| `u1-emu.cfg` | 7 | T0 | T1, T4, T5, T6 | T2 | T3 |
+| `u1-afc.cfg` | 8 | T0 to T3 | T4 to T7 | | |
+| `u1-happy-hare.cfg` | 4 | T0 to T3 | | | |
+
 **Ooze prevention and preheating.** OrcaSlicer can cool and preheat parked
 tools too. Use either that or Klipper Parallel:
 
@@ -141,8 +150,7 @@ If both are on, the commands in the print file win.
 | `"slicer"` | none, less waste position use | has to be large enough for a full colour change |
 | `"custom"` | your macro | as you like |
 
-**Which colour on which tool?** With two lanes per head, T0 and T4 share a
-head, T1 and T5 as well, and so on. Colours that follow each other often
+**Which colour on which tool?** Colours that follow each other often
 belong on **different** heads. Only then can the next one be loaded in
 advance. The first lines of the processed file tell you how many changes are
 fast:
@@ -153,6 +161,8 @@ fast:
 
 For this line the script has to know your lanes:
 `--printer-cfg /home/lava/printer_data/config/extended/klipper/parallel/lanes/u1-steppers.cfg`
+
+Try it with the [multicolour cube](Parallel_Test_Cube.md).
 
 ## All options of the script
 
@@ -172,5 +182,6 @@ For this line the script has to know your lanes:
 
 A file is processed only once. All other lines stay exactly as they were.
 
-**Happy Hare:** load `[parallel_preload]` after `[mmu_server]` in Moonraker.
+**Happy Hare:** do not use its start and end macros (`MMU_START_SETUP`,
+`MMU_START_LOAD_INITIAL_TOOL`, `MMU_END`) with `tool_changes: parallel`. Load `[parallel_preload]` after `[mmu_server]` in Moonraker.
 Happy Hare's own processing then still runs.

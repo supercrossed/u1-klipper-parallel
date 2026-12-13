@@ -56,20 +56,21 @@ section name, or one of these:
 | `tool_changes` | framework | who changes the tools of AFC and Happy Hare lanes: `framework` (AFC / Happy Hare, the lanes are only staged) or `parallel`. See [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
 | `change_gcode` | `T{params.HEAD_INDEX} A0` | swaps the head. The files in `config/parallel` use the `PICK_EXTRUDER` commands of the U1 instead, because AFC takes over the `T` commands |
 | `arrival_gcode` | – | after a head change |
+| `leave_gcode` | – | before a head with `idle_unload: cut` is parked, if its next use needs another lane. Cut the filament here. Needed for `cut` |
 | `unload_gcode` | – | same-head change: unload the ACTIVE head (tip form / cut / retract) |
 | `load_gcode` | – | same-head change: after the new lane reached the toolhead sensor |
 | `error_gcode` | – | runs (between print commands) when a background operation fails. Params: `OP`, `ERROR` |
 | `auto_prepare` | True | after every change, prepare the next tool of each head from the sequence |
-| `prepare_on_idle_heads` | True | False = never load parked heads, only stage lanes (use when AFC / Happy Hare orchestrate) |
+| `prepare_on_idle_heads` | True | False = never load or cut parked heads, only stage lanes |
 | `stage_same_head` | True | pre-stage the next lane of the active head |
 | `wait_timeout` | 240 | max seconds a tool change waits for a preparation |
 | `verbose` | False | echo every state change to the console |
-| `sync_framework` | True | tell AFC which lane is loaded after Klipper Parallel loaded a head |
+| `sync_framework` | True | tell AFC / Happy Hare which lane is loaded, if Klipper Parallel changes the tools |
 | `sync_u1_tool_map` | True | U1: `M104 T5` heats the head that tool 5 uses |
 | `state_file` | U1: a file in its config folder, others: not saved | file for the lane states, so they survive a restart. `none` = do not save |
 
 **Parameters of the G-Code templates** (`change_gcode`, `arrival_gcode`,
-`unload_gcode`, `load_gcode`): `params.TOOL`, `HEAD`, `HEAD_INDEX`,
+`leave_gcode`, `unload_gcode`, `load_gcode`): `params.TOOL`, `HEAD`, `HEAD_INDEX`,
 `EXTRUDER`, `LANE`, `OLD_LANE`, `NEW_LANE`, `MATERIAL`, `TEMP`,
 `OLD_MATERIAL`, `OLD_TEMP`, `PURGE_TEMP`, `LOAD_TEMP`, `UNLOAD_TEMP`,
 `UNLOAD_DISTANCE`, `GRIP_DISTANCE`, `PURGE_LENGTH`, `PURGE_SPEED`. They are
@@ -91,7 +92,7 @@ NAME is usually the extruder section name.
 | `index` | from the name | head index used by `change_gcode` (`extruder2` → 2) |
 | `toolhead_sensor` | U1: `filament_motion_sensor e<index>_filament` | sensor before the extruder gears |
 | `runout_sensor` | U1: same object | filament sensor object muted during background work on the parked head |
-| `idle_unload` | retract | `retract` / `cut` / `none`: how to empty a parked head holding another lane |
+| `idle_unload` | retract | how to empty a parked head that holds another lane, see below |
 | `idle_unload_temp` | 220 | heat to this before a `retract` unload (0 = cold) |
 | `idle_unload_distance` | 60 | head extruder retract (mm). Must clear the merge |
 | `idle_unload_speed` | 15 | retract speed (mm/s) |
@@ -102,6 +103,12 @@ NAME is usually the extruder section name.
 | `extruder_accel` | 500 | accel of background head extruder moves |
 | `temp_tolerance` | 5 | heater "reached" tolerance (°C) |
 | `heat_timeout` | 300 | heater timeout (s) |
+
+| `idle_unload` | Unloading a parked head |
+|---|---|
+| `retract` | heat it, then pull the filament out with the extruder and the lane motor |
+| `cut` | the head has a cutter. It cuts **before** it is parked (`leave_gcode`), and is then unloaded cold. Without that cut, the new lane only waits before the head, and the change is done when the head is picked up |
+| `none` | never unload it while it is parked. The change is done when the head is picked up |
 
 ## [parallel_lane NAME]
 
@@ -138,7 +145,7 @@ Driver-specific options:
 | `stepper` | `stepper:` background_stepper name |
 | `lease` | `lease_stepper:` any stepper name (force_move name, eg `manual_stepper x`, `extruder3`) |
 | `afc` | `afc_lane:` (default NAME); `lease_stepper:` (default `AFC_stepper <afc_lane>`) |
-| `happy_hare` | `hh_gate:` gate number; `lease_stepper:` eg `mmu_stepper mmu0_gear_1` |
+| `happy_hare` | `hh_gate:` gate number; `lease_stepper:` eg `mmu_stepper unit0_gear_1` (gate 0: `unit0_gear`) |
 | `u1_feeder` | `feeder:` `left`/`right`; `channel:` 0 (ch1) / 1 (ch2); `mm_per_second:` 30; `power:` 1.0 |
 
 ## [parallel_material NAME]

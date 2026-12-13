@@ -1,7 +1,12 @@
 # CLAUDE.md - context for AI assistants (Claude Code in VS Code)
 
 Read this first. It explains what this repository is, how it is organised,
-how to test changes, and what is still open.
+how to test changes, and what is still open. Keep it up to date when you
+change the design, the tests or the status.
+
+Quick start: read "Objectives" and "Status", run the unit tests, then look
+at `klippy/extras/parallel_motion.py` (engine) and `parallel_lanes.py`
+(tool preload).
 
 ## What this project is
 
@@ -17,9 +22,37 @@ tool change is only a head swap.
 Background motion works on every Klipper printer and MCU. The firmware
 image, the U1 feeders and `config/parallel/core/u1-heads.cfg` are for the U1.
 
+## Objectives
+
+In this order:
+
+1. **General parallel motion.** Any motor with its own driver moves during a
+   print, and the print does not change by one step. This is the reason for
+   the project, not the MMU.
+2. **Universal.** It has to work with every Klipper printer and MCU. The
+   engine runs in current Klipper and in the older U1 Klipper. New features
+   must not depend on the U1.
+3. **The worked example: U1 plus MMU.** Own lane motors, U1 feeders, AFC,
+   Happy Hare 4. Everything the user tunes is in `config/parallel/user/`.
+4. **A firmware image** that can be flashed to the U1 from a USB stick.
+
+### The reference setup
+
+The owner's printer, use it to check design decisions:
+
+* U1, toolhead 0 has one spool. Toolhead 1 has a 4 lane EMU with Happy Hare 4.
+* The filament cutter of toolhead 1 works **only while that head is active**.
+* Wanted: head 1 cuts before it is parked. While head 0 prints, the EMU pulls
+  the old lane back and loads the next one into head 1. The next change is
+  only a head swap.
+* Config: `lanes/u1-emu.cfg`, `tool_changes: parallel`, `idle_unload: cut`.
+  Test print: `docs/Parallel_Test_Cube.md`.
+
+## Base and owner
+
 Base: `Snapmaker/u1-klipper` 2.1.0, plus the Klipper patches of
 `paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware` (commits
-`6da3d24c..2fdcacd4`), plus Klipper Parallel (commits from `b7f2f444`).
+`5156c76b..2a145979`), plus Klipper Parallel (commits from `c23efd43`).
 The upstream remote is `https://github.com/Snapmaker/u1-klipper.git`.
 
 Owner: GitHub `supercrossed`. The repository is public: no private data in
@@ -56,6 +89,35 @@ reaches it. Klipper Parallel follows that rule directly.
 | `docs/Parallel_*.md` | user documentation |
 | `test/parallel/` | tests (see below) |
 
+## How a tool change works
+
+`PARALLEL_TOOL_CHANGE T=n` → `ParallelLanes.change_tool()`:
+
+1. **Other head** (`_change_other_head`): wait for its preload. Loaded →
+   "fast". Not loaded → prepare it now, "inline". Holds an uncut filament of
+   another lane (`needs_active_unload()`) → swap first, then change the lane
+   on the active head.
+2. `_swap_head`: `_leave_head` cuts if the tool plan says that the head needs
+   another lane at its next use (`_next_use`), then tells Happy Hare
+   "unloaded", runs `change_gcode`, tells Happy Hare "loaded" for the new
+   head, runs `arrival_gcode`.
+3. **Same head** (`_change_same_head`): `unload_gcode`, lane parks, new lane
+   loads, `load_gcode`. Always inline.
+4. `prepare_next()` starts the preloads for the next tools of the plan.
+
+State that survives a restart (`parallel_lanes.json`): lane states,
+`head.needs_prime` (new filament, has to be purged), `head.cut`.
+
+`idle_unload` per head: `retract` (hot, while parked), `cut` (cut before
+parking, then pulled cold), `none`. The cut is the macro
+`_PARALLEL_USER_TIP`, called by `_PARALLEL_LEAVE`.
+
+`tool_changes`: `framework` = AFC / Happy Hare change the tools, lanes are
+`stage_only`. `parallel` = this module does, and tells them what is loaded
+(`parallel_compat`: `note_loaded`, `note_unloaded`, `note_active`). Happy
+Hare knows only one loaded gate, so it is told "unloaded" while its head is
+parked, and its runout monitoring is off during that time.
+
 ## Rules for changing the code
 
 * **Never call** `toolhead.get_last_move_time()`, `dwell()`, `wait_moves()`
@@ -77,6 +139,16 @@ reaches it. Klipper Parallel follows that rule directly.
   runs before `klippy:connect`).
 * Keep U1 stock files untouched where possible. The extended-firmware mod is
   purely additive, so it survives stock firmware updates.
+* **TMC drivers:** on the first enable Klipper reads the phase offset after
+  `toolhead.wait_moves()`, which stops the print. Every motor that moves in
+  the background needs `pm.avoid_enable_stall(stepper)`.
+* `[manual_stepper]` on current Klipper shares its trapq with us. After a
+  background move `commanded_pos` has to be right, or the next stock move
+  starts at the wrong position and Klipper shuts down.
+* Happy Hare calls `toolhead.unregister_step_generator()`, which the U1 does
+  not have. `parallel_compat.add_missing_toolhead_methods()` adds it.
+* Do not change stock Klipper code for a printer specific feature. If a user
+  has to adapt it, it belongs into a macro in `config/parallel/user/`.
 * Python 3 (U1 uses 3.x); match upstream Klipper style (4 spaces, 80 cols).
 
 ## How to test
@@ -87,6 +159,19 @@ reaches it. Klipper Parallel follows that rule directly.
 | **batch proof**: every step of X, Y, Z, E is identical with background motion | `python3 test/parallel/run_batch_tests.py` |
 | every lane layout and example loads, macros run | `python3 test/parallel/run_config_tests.py` |
 | the last two in another Klipper | add `--klipper <checkout of Klipper3d/klipper>` |
+| the real Happy Hare 4 with an EMU on head 1 | `python3 test/parallel/run_happy_hare_test.py <checkout of Happy-Hare>` |
+
+Which test for which change:
+
+| You changed | Run |
+|---|---|
+| engine, manual stepper, background stepper | `test_parallel.py`, `test_manual.py`, batch proof in **both** Klipper versions |
+| lanes, tool change, cutting | `test_lanes.py`, `test_compat.py` (`HappyHareParkedHeadTest` is the reference setup, `test_cube` the test print) |
+| AFC / Happy Hare code | `test_compat.py`, `run_happy_hare_test.py` |
+| materials, preheating | `test_material.py` |
+| slicer script | `test_postprocess.py` |
+| macros or config files | `run_config_tests.py`. A new lane layout has to be added there |
+| commands or options | update `docs/Parallel_Commands.md` and `docs/Parallel_Config_Reference.md` |
 
 They need Linux, WSL or macOS with the Python packages of Klipper. Without
 `--dict` the MCU dictionary is generated from the sources, no AVR compiler
@@ -125,17 +210,31 @@ and waits return immediately). Use the simulation harness for those.
 
 ## Status / what is open
 
-* v0.1.0-alpha. Tested in simulation, unit tests and the real Klipper in
-  batch mode (U1 version and current Klipper). The real AFC code ran in batch
-  mode, Happy Hare only as a stand-in. **Not yet run on a real printer.**
-  Test plan: `docs/Parallel_Testing.md`.
+* v0.1.0-alpha, December 2026.
+
+| What | State |
+|---|---|
+| Background motion, U1 Klipper and current Klipper | batch proof passes: the steps of the print are identical |
+| Lanes, preload, cutting, materials, slicer script | simulation and unit tests pass |
+| Happy Hare 4.2.0 | the real code loads and is told the right state in batch mode. The moves are tested with a stand-in |
+| AFC (`main`, December 2026) | the real code was run in batch mode by hand. The unit tests use a stand-in, there is no CI job with the real AFC |
+| `scripts/install_parallel.sh` | the CI job `current-klipper` tests it, **not run yet** (needs Linux) |
+| GitHub workflows, firmware image | written, **not run yet** before the first push |
+| Any real printer | **not run yet**. Test plan: `docs/Parallel_Testing.md` |
+
 * Keep the docs simple: short sentences, the general use first, the U1 as
   the example.
+* Next steps:
+  1. Push, let both workflows run, fix what fails, test the image.
+  2. Work through `docs/Parallel_Testing.md` on the U1, then the cube with
+     the reference setup. Measure the distances in `lanes/u1-emu.cfg`: the
+     values there are guesses.
+  3. Check on the U1: position of the cutter, `unload_distance` after a cut,
+     Happy Hare's `MMU_RECOVER` messages during a print.
+  4. Test the engine on a printer with current Klipper.
 * Open ideas / TODO:
   - validate AFC "mode B" bookkeeping (`on_loaded_gcode` with
     `SET_LANE_LOADED`) on a multi-extruder AFC setup
-  - Happy Hare 4: test with the real code, then let Klipper Parallel change
-    the tools (`tool_changes: parallel` works with AFC only)
   - optional firmware-config UI toggle in the extended firmware mod
   - smarter post-processor lane assignment ("which spool on which head")
   - offer `BG_EXTRUDER_MOVE` to multiACE's `ace_bg_swap`

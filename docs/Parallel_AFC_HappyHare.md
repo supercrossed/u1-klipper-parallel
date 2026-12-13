@@ -9,7 +9,9 @@ add Klipper Parallel.
 | | Written for | Tested |
 |---|---|---|
 | AFC | `main`, December 2026 | the real AFC code in a simulated printer |
-| Happy Hare | version 4 (4.2.0). Version 3 may work | a small stand-in, not the real code |
+| Happy Hare | version 4 (4.2.0). Version 3 may work | the real 4.2.0 code in a simulated printer, with an EMU |
+
+Neither has run together with Klipper Parallel on a real printer yet.
 
 None of their files is replaced. Klipper Parallel borrows their motors while
 it needs them.
@@ -23,17 +25,20 @@ Set it in `parallel/user/variables.cfg`:
 tool_changes: framework
 ```
 
-| | `framework` (start with this) | `parallel` |
+| | `framework` (start with this) | `parallel` (the full preload) |
 |---|---|---|
 | Tool change by | AFC / Happy Hare, as before | Klipper Parallel |
 | During the print | the next filament moves up to the hub | the parked head is unloaded and loaded completely |
 | What you gain | the way to the hub | the whole unload and load |
 | Slicer script | without `--replace-t` | with `--replace-t` |
-| Works with | AFC, Happy Hare | AFC only |
+| Works with | AFC, Happy Hare | AFC, Happy Hare 4 |
 
 **How much time does it save?** The big gain needs `parallel` and filaments
 that follow each other on different heads. If one MMU feeds only one head,
 there is no parked head to preload, and only the way to the hub is saved.
+
+One MMU on one head works well if **another head prints in between**. See
+[One MMU on one head](#one-mmu-on-one-head-with-a-filament-cutter).
 
 ## AFC
 
@@ -100,44 +105,52 @@ head.
 ## Happy Hare (experimental)
 
 Happy Hare is made for current Klipper and Kalico. The Klipper of the U1 is
-older, so it may need manual work before Happy Hare itself runs. There is no
-firmware image with Happy Hare. Klipper Parallel does not change that.
+older. Happy Hare 4.2.0 starts with it, because Klipper Parallel supplies a
+function that is missing there. There is no firmware image with Happy Hare,
+you have to install it on the printer yourself.
 
 ### 1. Does my MMU work?
 
 | Type | Examples | |
 |---|---|---|
-| One gear motor per gate (type B) | Box Turtle, QuattroBox, 3MS | yes |
+| One gear motor per gate (type B) | EMU, Box Turtle, QuattroBox, 3MS | yes |
 | One gear motor and a selector (type A) | ERCF, Tradrack | no, the motor is needed by the gate that prints |
 
 ### 2. Happy Hare files to check (`config/mmu/`)
 
-Names are for Happy Hare 4.
+Names are for Happy Hare 4. "unit0" is the name of your unit.
 
-| File | Look for | Use it for |
+| File | Look for | What to do |
 |---|---|---|
-| `mmu_hardware.cfg` | `[mmu_stepper <unit>_gear_0]`, `_gear_1`, ... | `lease_stepper` |
-| | `mmu_exit_switch_pin_<n>` or `mmu_shared_exit_switch_pin` | `staged_sensor` |
+| `mmu_hardware.cfg` | `extruder_name` in `[mmu_unit unit0]` | **change it** if the MMU is not on the first head: `extruder1` for head 1 |
+| | `[mmu_stepper unit0_gear]`, `[mmu_stepper unit0_gear_1]`, ... | use the names for `lease_stepper`. The first one has no number |
+| | `mmu_exit_switch_pin_<n>` or `mmu_shared_exit_switch_pin` | tells you which `staged_sensor` you have |
 | `mmu_parameters.cfg` | `gate_homing_endstop` | the sensor Happy Hare homes to, use the same one |
 | | `gate_parking_distance` | helps with `staged_distance` |
-
-Nothing has to be changed there.
+| `mmu_macro_vars.cfg` | `[gcode_macro _MMU_CUT_TIP_VARS]` | only with a cutter in the head, see below |
 
 ### 3. Klipper Parallel files
 
-In `parallel.cfg` choose `lanes/u1-happy-hare.cfg`, keep `tool_changes:
-framework`, and set for every gate:
+Choose one layout in `parallel.cfg`:
+
+| Layout | Use it if | `tool_changes` |
+|---|---|---|
+| `lanes/u1-happy-hare.cfg` | Happy Hare changes the tools | `framework` |
+| `lanes/u1-emu.cfg` | the MMU is on one head, the other heads have one spool each | `parallel` |
+
+Then set for every gate:
 
 ```ini
 [parallel_lane gate1]
-head: extruder
-tools: 1
+head: extruder1                                # the head of the MMU
+tools: 4                                       # tool number in the slicer
 driver: happy_hare
 hh_gate: 1
-lease_stepper: mmu_stepper mmu0_gear_1
-staged_sensor: switch:filament_switch_sensor mmu_shared_exit
-staged_distance: 200
-staged_offset: -20
+lease_stepper: mmu_stepper unit0_gear_1
+staged_sensor: switch:filament_switch_sensor mmu_exit_1
+staged_distance: 30                            # rest position to sensor
+staged_offset: 50                              # go on this far behind it
+load_distance: 600                             # from there to the head
 ```
 
 | Sensor of your MMU | `staged_sensor` | `staged_offset` |
@@ -149,11 +162,104 @@ With several units the shared sensor is called `<unit>:mmu_shared_exit`.
 
 ### 4. Things to know
 
-* The selected gate is never moved, and nothing is moved while Happy Hare
-  is busy.
+* Nothing is moved while Happy Hare is busy. The gate that Happy Hare has
+  selected is not moved as long as its filament is loaded.
 * Filament types and temperatures come from the gate map if the slicer does
   not send them.
 * Load `[parallel_preload]` after `[mmu_server]` in Moonraker.
+* With `tool_changes: parallel`:
+  * Happy Hare is told after every change what is loaded
+    (`MMU_RECOVER GATE=.. LOADED=..`). It can watch one gate, so it only
+    watches the MMU while its head prints.
+  * Use `PARALLEL_TOOL_CHANGE` only. Happy Hare's `T` commands, `MMU_LOAD`
+    and `MMU_UNLOAD` are for the time between prints. If you used them, run
+    `PARALLEL_LANE_SET` for the lanes that changed.
+  * Leave `MMU_START_SETUP`, `MMU_START_LOAD_INITIAL_TOOL` and `MMU_END`
+    out of the machine G-code.
+
+## One MMU on one head, with a filament cutter
+
+The example: head 0 has one spool. Head 1 has a 4 lane EMU with Happy Hare.
+The cutter in head 1 only works while this head is picked up.
+
+```
+head 1 prints T1 → cut → park → head 0 prints
+                                 meanwhile: the EMU pulls lane 1 back,
+                                 loads lane 2 into head 1, heats it
+                         head 1 prints T4 ← only a head swap
+```
+
+1. **Before head 1 is parked, it cuts.** Klipper Parallel looks at the tool
+   plan of the print. It cuts only if head 1 needs another lane next time.
+2. **While head 0 prints**, the old filament is pulled out cold and the next
+   one is loaded.
+3. **The next change is a head swap** and a purge.
+
+The cut itself is your macro. Klipper is not changed for it.
+
+### Settings
+
+1. `mmu_hardware.cfg`: `extruder_name: extruder1` in `[mmu_unit unit0]`
+2. `parallel.cfg`: choose `lanes/u1-emu.cfg`, set the distances there
+3. `user/variables.cfg`:
+
+   ```ini
+   [parallel_lanes]
+   tool_changes: parallel
+
+   [parallel_head extruder1]
+   idle_unload: cut
+   ```
+4. `user/hooks.cfg`, the cut:
+
+   ```ini
+   [gcode_macro _PARALLEL_USER_TIP]
+   description: Cut or shape the filament tip before it is pulled out
+   gcode:
+       {% if params.HEAD == "extruder1" %}
+           _MMU_CUT_TIP
+       {% endif %}
+   ```
+
+   `_MMU_CUT_TIP` is Happy Hare's cutter macro. Set the position of the
+   cutter pin in `[gcode_macro _MMU_CUT_TIP_VARS]` first (`pin_loc_xy`,
+   `pin_loc_compressed_xy`, `blade_pos`, `retract_length`) and test it with
+   Happy Hare alone. Any other macro or plain `G1` moves work as well.
+5. `unload_distance` in `user/materials.cfg`: from the place where the
+   filament is after the cut, until it is out of the extruder gears. The EMU
+   pulls it the rest of the way.
+6. Slicer script **with** `--replace-t`, see
+   [OrcaSlicer](Parallel_Slicer.md).
+
+### Test the cut
+
+With head 1 picked up, the axes homed, and filament in it:
+
+```gcode
+M104 S220              ; some cutters need a hot nozzle for the retract
+PARALLEL_CUT           ; cuts now
+PARALLEL_STATUS        ; shows "loaded=gate0 (cut)"
+```
+
+Then the whole chain with a print:
+[Multicolour cube](Parallel_Test_Cube.md).
+
+### What if it could not cut?
+
+Without a plan, or with another order than planned, the parked head still
+holds an uncut filament. Then the new lane only waits before the head. At
+the change the printer picks up head 1, cuts, and loads the lane there. This
+takes longer, but nothing breaks. `PARALLEL_STATUS` counts it as "inline".
+
+### Without a cutter
+
+Keep `idle_unload: retract`. The parked head heats up and pulls the filament
+out hot.
+
+### The same with AFC
+
+Choose `tool_changes: parallel`, `idle_unload: cut`, and call `AFC_CUT` in
+`_PARALLEL_USER_TIP`.
 
 ## How AFC and Happy Hare know about the filament
 

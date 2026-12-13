@@ -559,6 +559,28 @@ class HappyHareParkedHeadTest(unittest.TestCase):
         sim.run(printer, main)
         self.assertEqual(mgr.ops_failed, 0, mgr.last_error)
         self.assertEqual(mgr.changes_inline, 0)
+    def test_cube(self):
+        # The test print of docs/Parallel_Test_Cube.md: bands of head 0
+        # between bands of the four lanes of head 1
+        printer, mgr, path, mmu = self.build()
+        took = []
+        def main(p):
+            mgr.set_sequence([0, 1, 0, 2, 0, 3, 0, 4])
+            for tool in [0, 1, 0, 2, 0, 3, 0, 4]:
+                mgr.change_tool(tool)
+                start = p.get_reactor().monotonic()
+                for obj in list(mgr.heads.values()) + list(
+                        mgr.lanes.values()):
+                    if obj.op is not None:
+                        obj.op.wait()
+                took.append(p.get_reactor().monotonic() - start)
+                sim.sleep(p, 5.)
+        sim.run(printer, main)
+        self.assertEqual([l for l, h in self.log if l.startswith('CUT')],
+                         ['CUT g0 g1', 'CUT g1 g2', 'CUT g2 g3'])
+        self.assertEqual((mgr.ops_failed, mgr.changes_inline), (0, 0))
+        self.assertEqual(mgr.changes_fast, 7)
+        self.assertLess(max(took), 120.)
     def test_no_cut_if_the_lane_stays(self):
         printer, mgr, path, mmu = self.build()
         def main(p):

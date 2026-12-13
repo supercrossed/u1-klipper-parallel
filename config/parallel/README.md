@@ -8,7 +8,7 @@ a pencil.
 | `parallel.cfg` ✏️ | Main file. Pick **one** lane layout here |
 | `user/variables.cfg` ✏️ | When and how tools are preloaded, purge, tip shaping, waiting |
 | `user/materials.cfg` ✏️ | Per filament type: temperatures, preheat time, distances, speeds, purge length |
-| `user/hooks.cfg` ✏️ | Your own G-Code before / after a swap, for the purge and for the filament tip |
+| `user/hooks.cfg` ✏️ | Your own G-Code before / after a swap, for the purge and for your filament cutter |
 | `lanes/*.cfg` ✏️ | Motors, sensors and distances of your MMU. Only the layout you picked |
 | `core/u1-heads.cfg` | The four U1 toolheads and the tool change |
 | `core/macros.cfg` | The macros that use your settings |
@@ -23,6 +23,7 @@ a pencil.
 | `lanes/u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per head |
 | `lanes/u1-afc.cfg` | AFC-Klipper-Add-On (Box Turtle and others) |
 | `lanes/u1-happy-hare.cfg` | Happy Hare, one gear motor per gate (experimental) |
+| `lanes/u1-emu.cfg` | One MMU with Happy Hare (EMU) on head 1, one spool on each other head (experimental) |
 
 ## Install on a Snapmaker U1 (extended firmware)
 
@@ -47,3 +48,4 @@ Then edit the files in Fluidd or Mainsail, restart Klipper and run
 3. Try again. When it is good, copy the values into `user/materials.cfg`.
 
 Full guide: `docs/Parallel_U1_Setup.md` and `docs/Parallel_Materials.md`.
+Test print: `docs/Parallel_Test_Cube.md`.

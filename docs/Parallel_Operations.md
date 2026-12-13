@@ -46,6 +46,9 @@ Klipper Parallel follows this rule directly and never asks the print queue.
 * **Borrowed motors.** The extruder of a parked head, an AFC lane or a Happy
   Hare gear motor can be borrowed. Afterwards its owner gets it back as it
   was.
+* **No stop for TMC drivers.** Klipper stops the print head when a motor
+  with a TMC driver is switched on for the first time. Background motors
+  skip that step.
 * **Protection.** If a tool change needs a head that still moves in the
   background, it waits until that move is done. `M84` waits too.
 
@@ -98,6 +101,9 @@ slicer and belongs to one lane.
 * **Its head is parked:** load it completely. Heat, pull the old filament
   out, park the old lane, bring the new one to the head, push it into the
   gears, cool down to standby.
+* **Its head is parked and has a cutter** (`idle_unload: cut`): the same, but
+  the old filament is pulled out cold. It was cut before the head was
+  parked.
 * **Its head is printing:** bring the lane up to the Y-merge.
 
 `PARALLEL_TOOL_CHANGE T=4` then has three possible ways:
@@ -107,10 +113,23 @@ slicer and belongs to one lane.
 | other head, already loaded | swap the head | fast |
 | other head, not ready | wait or load it now, then swap | fast if it only had to wait, else inline |
 | same head, other lane | unload and load, the lane is already close | inline |
+| other head, its old filament was not cut | pick it up, cut, unload and load | inline |
 
 After every change the next tools of the plan are prepared. With two lanes
 per head, colours that follow each other should be on different heads. The
 slicer script writes into the file how many changes are head swaps.
+
+### When does a head cut?
+
+Most cutters only work while the head is picked up. So the cut has to happen
+before the head is parked, at a time when the next filament is not needed
+yet. `PARALLEL_TOOL_CHANGE` looks at the tool plan of the print:
+
+* The head that is about to be parked needs **another** lane at its next
+  use: it runs `leave_gcode`, which calls your cutter macro.
+* It needs the **same** lane again, or is not used any more: no cut.
+
+### AFC and Happy Hare
 
 With AFC or Happy Hare, `tool_changes` decides who does the tool changes.
 See [AFC and Happy Hare](Parallel_AFC_HappyHare.md).
@@ -126,8 +145,8 @@ next moves.
 
 ## Safety
 
-* Unloading and loading **heats the parked head**. With a cutter at the head
-  you can unload cold: `idle_unload: cut` and `idle_unload_temp: 0`.
+* Unloading and loading **heats the parked head**. With a cutter in the head
+  (`idle_unload: cut`) only the loading needs heat.
 * The U1 pauses the print if any head runs out of filament. That check is
   off for a parked head, but only while Klipper Parallel works on it.
 * A lane with a staged sensor stops at the sensor. Without one, only the

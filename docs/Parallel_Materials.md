@@ -20,6 +20,10 @@ in two files of the config folder:
 
 Steps 1 to 5 run during the print. Only step 6 takes print time.
 
+**Head with a filament cutter** (`idle_unload: cut`): the head cuts just
+before it is parked. Step 1 is then done cold, `unload_temp` is not used.
+See [One MMU on one head](Parallel_AFC_HappyHare.md#one-mmu-on-one-head-with-a-filament-cutter).
+
 ## Where the temperatures come from
 
 The slicer script reads the filament type and the print temperature of every
@@ -87,9 +91,18 @@ purge_length: 70
 
 ## Your own G-Code
 
-`user/hooks.cfg` has empty macros for the moment before a swap, after a
-swap, for your own purge and for cutting the filament. They get everything
-about the change as parameters:
+`user/hooks.cfg` has empty macros. They get everything about the change as
+parameters.
+
+| Macro | When |
+|---|---|
+| `_PARALLEL_USER_BEFORE_SWAP` | before a head swap or a lane change |
+| `_PARALLEL_USER_AFTER_SWAP` | after the swap and the purge, before printing goes on |
+| `_PARALLEL_USER_TIP` | cut or shape the filament tip. Always on the active head: before it is parked (`idle_unload: cut`) or before a lane change |
+| `_PARALLEL_USER_PURGE` | the whole purge, with `variable_purge: "custom"` |
+| `_PARALLEL_USER_GOTO_PURGE` | move to the purge position, for printers without the macros of the U1 |
+
+Example:
 
 ```ini
 [gcode_macro _PARALLEL_USER_AFTER_SWAP]

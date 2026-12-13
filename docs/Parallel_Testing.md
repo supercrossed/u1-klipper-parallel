@@ -52,8 +52,9 @@ example `config/parallel/examples/manual-stepper.cfg`.
 
 ## 5. Preload a parked head
 
-For AFC this needs `tool_changes: parallel`. With AFC or Happy Hare in the
-`framework` mode, go on with step 6.
+With AFC or Happy Hare this needs `tool_changes: parallel`. In the
+`framework` mode, go on with step 6. The lane and tool names here belong to
+`u1-steppers.cfg`.
 
 1. Park all heads. Head 1 has the filament of lane `a1`, lane `b1` is
    parked. Tool 5 belongs to `b1`.
@@ -66,13 +67,25 @@ For AFC this needs `tool_changes: parallel`. With AFC or Happy Hare in the
 5. After the print, with the axes homed: `PARALLEL_TOOL_CHANGE T=5`. It only
    swaps the head and purges. `PARALLEL_STATUS` shows one fast change.
 
+**With a cutter in the head** (`idle_unload: cut`), for example an EMU on
+head 1 (`u1-emu.cfg`: lane `gate0` = T1, `gate1` = T4):
+
+1. Test your cutter macro alone, slowly, without filament.
+2. Head 1 picked up, hot, axes homed, `gate0` loaded: `PARALLEL_CUT`.
+   `PARALLEL_STATUS` shows `loaded=gate0 (cut)`.
+3. Park head 1 with `PICK_EXTRUDER`, then
+   `PARALLEL_TEST_PREPARE T=4 MATERIAL=PLA TEMP=220`. The old filament comes
+   out cold, the EMU takes it back, and `gate1` is loaded.
+4. If the filament stays in the gears, increase `unload_distance`.
+
 ## 6. A complete print
 
 1. Set up [OrcaSlicer](Parallel_Slicer.md) and slice a small model with two
    colours on two heads.
 2. Read the report at the top of the G-Code file: how many changes are head
    swaps?
-3. Print it. Then a model with four or more colours.
+3. Print it. Then the [multicolour cube](Parallel_Test_Cube.md), which uses
+   every part of the preload.
 4. At the end `PARALLEL_STATUS` shows the fast and the inline changes.
 
 ## 7. When something fails

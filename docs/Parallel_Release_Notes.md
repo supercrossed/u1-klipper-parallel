@@ -12,9 +12,12 @@ before you print.
 * `[background_stepper]` for motors that only work in the background, with
   stops at a sensor
 * Preload filament into a parked toolhead while another head prints
+* Filament cutter in the head: it cuts before the head is parked, so that
+  the MMU can load the next lane while another head prints
 * Temperatures, preheat time, distances and purge for every filament type
 * Lane layouts for own lane motors, the U1 feeders, AFC-Klipper-Add-On and
-  Happy Hare 4 (Happy Hare is experimental)
+  Happy Hare 4, also for one MMU (EMU) on one head. Happy Hare is
+  experimental
 * Background motion also works on other printers with current Klipper
   (`scripts/install_parallel.sh`)
 * A script that reads the tool changes and temperatures from the OrcaSlicer
@@ -32,6 +35,7 @@ Both are based on the paxx12 SnapmakerU1 Extended Firmware. Compare the
 About → Firmware Version → Local Update*. Flash the official image the same
 way to go back.
 
-Setup guide: `docs/Parallel_U1_Setup.md`
+Setup guide: `docs/Parallel_U1_Setup.md`, test print:
+`docs/Parallel_Test_Cube.md`
 
 Custom firmware is used at your own risk.

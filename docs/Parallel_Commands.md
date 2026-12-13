@@ -33,10 +33,12 @@ See [Move a motor mid-print](Parallel_Motion.md) for examples.
 | `PARALLEL_TOOL_CHANGE T=<tool>` | change to this tool, see [How it works](Parallel_Operations.md#preloading-parallel_lanes) |
 | `PARALLEL_PREPARE T=<tool> [NOW=0] [WAIT=0] [TIMEOUT=]` | prepare a tool. With `preload_lead_time` it waits for the right moment, `NOW=1` starts at once. Other name: `PRELOAD_TOOL` |
 | `PARALLEL_SET_SEQUENCE SEQ=<0,4,1,...> [PREPARE=1]` | all tool changes of the print. The slicer script writes it |
+| `PARALLEL_CUT` | cut the filament in the active head now (runs `leave_gcode`). The head can then be unloaded cold while it is parked. Normally this happens by itself, see `idle_unload: cut` |
+| `PARALLEL_SYNC_MMU` | tell AFC / Happy Hare what is loaded. The print end and cancel macros call it |
 | `PARALLEL_WAIT [T=\|LANE=\|HEAD=] [TIMEOUT=]` | wait for one tool, lane or head, or for all |
 | `PARALLEL_CANCEL` | stop all lanes and forget the plan |
 | `PARALLEL_CANCEL PLAN=1` | only forget the plan, running work is finished |
-| `PARALLEL_STATUS` | heads, lanes, tools, plan, number of fast changes |
+| `PARALLEL_STATUS` | heads, lanes, tools, plan, number of fast changes. `(cut)` behind a lane: its filament is cut and can be pulled out cold |
 
 ## Materials and temperatures
 

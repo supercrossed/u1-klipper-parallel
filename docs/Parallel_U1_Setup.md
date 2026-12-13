@@ -81,7 +81,8 @@ extended → klipper*.
 | `u1-steppers.cfg` | own lane motors, two per head = 8 colours |
 | `u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per head = 8 colours |
 | `u1-afc.cfg` | AFC (Box Turtle and others), see [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
-| `u1-happy-hare.cfg` | Happy Hare, experimental, see the same page |
+| `u1-happy-hare.cfg` | Happy Hare changes the tools, experimental, see the same page |
+| `u1-emu.cfg` | one MMU with Happy Hare (EMU) on head 1, one spool on each other head = 7 colours, experimental, [see here](Parallel_AFC_HappyHare.md#one-mmu-on-one-head-with-a-filament-cutter) |
 
 Restart Klipper, then run `PARALLEL_STATUS`. It lists four heads and your
 lanes.
@@ -139,8 +140,8 @@ PARALLEL_LANE_SET LANE=a0 STATE=loaded
 PARALLEL_LANE_SET LANE=b0 STATE=parked
 ```
 
-The states are kept across restarts. With AFC and Happy Hare this is done
-for you.
+The states are kept across restarts. With AFC or Happy Hare you only need
+this for `tool_changes: parallel`.
 
 ## 6. Print start, end and cancel
 
@@ -156,7 +157,8 @@ changes: [OrcaSlicer settings](Parallel_Slicer.md).
 ## 8. Test
 
 Follow the [test plan](Parallel_Testing.md) before the first real print. It
-starts without filament.
+starts without filament and ends with a
+[multicolour cube](Parallel_Test_Cube.md).
 
 ## If something goes wrong
 
@@ -164,6 +166,7 @@ starts without filament.
 |---|---|
 | Klipper does not start | the message names the section and option. To start without Klipper Parallel, move `parallel.cfg` out of `extended/klipper/` |
 | `lane ... is in error state` | find the cause, move the filament to its rest position, then `PARALLEL_LANE_SET LANE=... STATE=parked` |
+| Head 1 is picked up, cut and loaded during the change | it was parked uncut. The plan is missing: slicer script with `--replace-t`? |
 | Every change is slow | the header of the sliced file says how many changes are head swaps. Put colours that follow each other on different heads |
 | The swap waits for heat | increase `preheat_time` |
 | A tool uses the wrong lane | `tools:` in the lane, or `PARALLEL_MAP T=4 LANE=b0` for one print |
