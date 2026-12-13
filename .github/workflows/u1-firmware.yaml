@@ -10,8 +10,8 @@ on:
   workflow_dispatch:
     inputs:
       extended_ref:
-        description: "SnapmakerU1-Extended-Firmware branch, tag or commit"
-        default: "9ebad4a"
+        description: "SnapmakerU1-Extended-Firmware branch, tag or full commit id"
+        default: "9ebad4a3135277077d2129047628d43e51ec50bf"
   push:
     tags: ['v*']
 
@@ -40,7 +40,7 @@ jobs:
       uses: actions/checkout@v4
       with:
         repository: paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware
-        ref: ${{ github.event.inputs.extended_ref || '9ebad4a' }}
+        ref: ${{ github.event.inputs.extended_ref || '9ebad4a3135277077d2129047628d43e51ec50bf' }}
         path: ext
         fetch-depth: 0
         submodules: recursive
