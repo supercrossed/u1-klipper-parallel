@@ -96,6 +96,11 @@ The start files are the U1 profile plus the start lines of those guides.
 `u1-parallel-change` is the change G-code of the U1 profile, without the
 parts that Klipper Parallel does itself.
 
+**Why is the start G-code so long?** It is like this in the standard U1
+profile, which has about 120 lines. Snapmaker's `PRINT_START` macro only
+resets a few values. Homing, nozzle cleaning, the plate check and the bed mesh
+are written in the slicer profile, not in a Klipper macro.
+
 "Keep the standard" means: do not change what the U1 profile has there.
 
 With set A, do not add the `MMU_...` start and end macros of Happy Hare.
