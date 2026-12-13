@@ -119,6 +119,35 @@ After every change the next tools of the plan are prepared. With two lanes
 per head, colours that follow each other should be on different heads. The
 slicer script writes into the file how many changes are head swaps.
 
+### How does Klipper know what comes next?
+
+Klipper reads a print file line by line and cannot look ahead. So the file
+has to tell it. The [slicer script](Parallel_Slicer.md) reads the whole file
+before the print and adds a few lines:
+
+| Line in the file | Where | What the printer does with it |
+|---|---|---|
+| `PARALLEL_SET_SEQUENCE SEQ=0,3,0,5` | start | knows every tool change of the print, in order |
+| `PARALLEL_SET_MATERIAL T=3 MATERIAL=PETG TEMP=245` | start | knows filament type and temperature of every tool |
+| `PARALLEL_TOOL_ETA T=3 ETA=120` | several times | knows that T3 is needed in about 120 seconds, for preheating |
+| `PARALLEL_TOOL_CHANGE T=3` | instead of `T3` | changes the tool, then looks for the next ones |
+
+After every change the printer looks at the rest of the list. For **each**
+head it finds the next tool, and its lane. If that lane is not loaded and the
+head is parked, the preload starts at once. `preheat_time` before the swap,
+the head heats up.
+
+### What you see in the console
+
+```
+parallel: T3 is next for extruder1, preloading gate1 (swap in about 340 s)
+parallel: T3 is ready in extruder1 after 95 s
+parallel: cutting gate1 in extruder1
+```
+
+With `verbose: True` also every single step. `PARALLEL_STATUS` shows the
+state of all heads and lanes, and the next tools.
+
 ### When does a head cut?
 
 Most cutters only work while the head is picked up. So the cut has to happen

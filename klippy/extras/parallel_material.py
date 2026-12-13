@@ -130,6 +130,11 @@ class MaterialPlanner(object):
         res = self._value(self.describe(lane)[0], option)
         return default if res is None else res
     # Timing
+    def seconds_to_swap(self, tool):
+        eta = self.eta.get(tool)
+        if eta is None:
+            return None
+        return max(0., eta - self.reactor.monotonic())
     def note_eta(self, tool, seconds):
         self.eta[tool] = self.reactor.monotonic() + seconds
         self.reactor.update_timer(self.timer, self.reactor.NOW)

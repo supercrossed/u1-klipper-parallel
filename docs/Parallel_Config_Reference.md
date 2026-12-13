@@ -64,7 +64,7 @@ section name, or one of these:
 | `prepare_on_idle_heads` | True | False = never load or cut parked heads, only stage lanes |
 | `stage_same_head` | True | pre-stage the next lane of the active head |
 | `wait_timeout` | 240 | max seconds a tool change waits for a preparation |
-| `verbose` | False | echo every state change to the console |
+| `verbose` | False | show every step in the console. The files in `config/parallel` set it to True. Start and end of a preload, cuts, waiting and errors are always shown |
 | `sync_framework` | True | tell AFC / Happy Hare which lane is loaded, if Klipper Parallel changes the tools |
 | `sync_u1_tool_map` | True | U1: `M104 T5` heats the head that tool 5 uses |
 | `state_file` | U1: a file in its config folder, others: not saved | file for the lane states, so they survive a restart. `none` = do not save |

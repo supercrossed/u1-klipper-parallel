@@ -571,6 +571,8 @@ class HappyHareParkedHeadTest(unittest.TestCase):
         # between bands of the four lanes of head 1
         printer, mgr, path, mmu = self.build()
         took = []
+        console = []
+        mgr.gcode.respond_info = lambda msg, log=True: console.append(msg)
         def main(p):
             mgr.set_sequence([0, 1, 0, 2, 0, 3, 0, 4])
             for tool in [0, 1, 0, 2, 0, 3, 0, 4]:
@@ -587,6 +589,10 @@ class HappyHareParkedHeadTest(unittest.TestCase):
                          ['CUT g0 g1', 'CUT g1 g2', 'CUT g2 g3'])
         self.assertEqual((mgr.ops_failed, mgr.changes_inline), (0, 0))
         self.assertEqual(mgr.changes_fast, 7)
+        text = '\n'.join(console)
+        for msg in ("T2 is next for extruder1, preloading g1",
+                    "T2 is ready in extruder1 after", "cutting g0 in"):
+            self.assertIn(msg, text)
         self.assertLess(max(took), 120.)
     def test_three_mmus(self):
         # Every head with an MMU gets its next lane while others print, up to

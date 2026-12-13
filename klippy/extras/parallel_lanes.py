@@ -266,6 +266,7 @@ class LaneOp(object):
         self.phase = 'queued'
         self.lanes = []             # lanes this operation has moved
         self.wait_for = []          # operations that have to finish first
+        self.ready_msg = None       # shown in the console when it worked
         self.started_at = mgr.reactor.monotonic()
         mgr.reactor.register_callback(self._run)
     def _run(self, eventtime):
@@ -898,6 +899,9 @@ class ParallelLanes(object):
                 self._run_error_template(op)
         else:
             self.ops_completed += 1
+            if op.ready_msg is not None and self.can_pause:
+                self.respond("parallel: %s after %.0f s" % (
+                    op.ready_msg, self.reactor.monotonic() - op.started_at))
             self.debug("%s finished" % (op.name,))
     def _run_error_template(self, op):
         try:
@@ -1383,7 +1387,13 @@ class ParallelLanes(object):
             return None
         if head.is_busy():
             return head.op
-        return self.start_prepare(head, lane)
+        op = self.start_prepare(head, lane)
+        eta = self.materials.seconds_to_swap(tool)
+        self.respond("parallel: T%d is next for %s, preloading %s%s" % (
+            tool, head.name, lane.name,
+            "" if eta is None else " (swap in about %.0f s)" % (eta,)))
+        op.ready_msg = "T%d is ready in %s" % (tool, head.name)
+        return op
     def _wait_obj(self, obj, timeout):
         if obj.op is None or obj.op.done:
             return True
@@ -1459,6 +1469,8 @@ class ParallelLanes(object):
         if not (head.loaded_lane is lane and lane.state == LANE_LOADED):
             # Not prepared in time (or preparation failed) - run it now
             self.changes_inline += 1
+            self.respond("parallel: T%d is not loaded in %s yet, the print"
+                         " waits for it" % (tool, head.name))
             op = self.start_prepare(head, lane, " (inline)")
             self._finish_op(op, "Unable to prepare %s" % (head.name,))
         else:
@@ -1512,6 +1524,7 @@ class ParallelLanes(object):
         if not self._render(self.leave_template, params).strip():
             raise self.printer.command_error(
                 "idle_unload: cut needs leave_gcode in [parallel_lanes]")
+        self.respond("parallel: cutting %s in %s" % (old.name, head.name))
         self._run_template(self.leave_template, params)
         head.cut = True
         self.request_save()

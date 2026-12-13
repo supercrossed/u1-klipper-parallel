@@ -155,6 +155,9 @@ def run_units(hh, tmp, units):
         t.failed += not ok
     if t.failed:
         print(told)
+        pos = log.find('Traceback', log.find('start args:'))
+        if pos >= 0:
+            print(log[max(0, pos - 300):pos + 3000])
     return t.failed
 
 def main():
