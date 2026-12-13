@@ -253,6 +253,9 @@ and waits return immediately). Use the simulation harness for those.
   for the physical one, **lane** for a filament of an MMU, **T number** for
   the number in the G-Code. Not "tool 4". "Tool change" is fine. Options,
   commands and code keep `head`, `tools`, `HEAD=`.
+* The table "What do I need for my printer?" in `Parallel_U1_Setup.md` has
+  every choice per hardware. Slicer G-code is called **set A** (Klipper
+  Parallel), **B** (AFC), **C** (Happy Hare). Use the same names everywhere.
 * Keep the docs simple: short sentences, the general use first, the U1 as
   the example.
 * Next steps:

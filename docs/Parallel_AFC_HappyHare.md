@@ -22,17 +22,18 @@ Set it in `parallel/user/variables.cfg`:
 
 ```ini
 [parallel_lanes]
-tool_changes: framework
+tool_changes: parallel      # or: framework (the default)
 ```
 
-| | `framework` (start with this) | `parallel` (the full preload) |
+| | `parallel` (the full preload) | `framework` |
 |---|---|---|
-| Tool change by | AFC / Happy Hare, as before | Klipper Parallel |
-| During the print | the next filament moves up to the hub | the parked toolhead is unloaded and loaded completely |
-| What you gain | the way to the hub | the whole unload and load |
-| Slicer script | without `--replace-t` | with `--replace-t` |
-| Machine G-code ([files](Parallel_Slicer.md#which-one-do-i-need)) | the one for AFC or Happy Hare | the one for Klipper Parallel |
-| Works with | AFC, Happy Hare | AFC, Happy Hare 4 |
+| Tool change by | Klipper Parallel | AFC / Happy Hare, as before |
+| During the print | the parked toolhead is unloaded and loaded completely | the next filament moves up to the hub |
+| What you gain | the whole unload and load | the way to the hub |
+| Use it if | filaments are on two or more toolheads, for example an MMU on one and single spools on the others | all filaments go through one toolhead, or for a first test |
+| Slicer script | with `--replace-t` | without `--replace-t` |
+| Machine G-code ([files](Parallel_Slicer.md#which-one-do-i-need)) | set A | AFC: set B, Happy Hare: set C |
+| Works with | AFC, Happy Hare 4 | AFC, Happy Hare |
 
 **How much time does it save?** The big gain needs `parallel` and filaments
 that follow each other on different toolheads. If one MMU feeds only one

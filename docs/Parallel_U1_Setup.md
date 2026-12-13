@@ -9,6 +9,32 @@ It only adds files, no file of the printer is changed.
 > warranty. Read the notes of the Extended Firmware first. **This is an
 > alpha version that has not run on a real U1 yet.**
 
+## What do I need for my printer?
+
+Find your hardware here. The row has every choice you make in this guide.
+
+| Your filaments | Image | Lane layout (step 4) | `tool_changes` (step 4) | Slicer (step 8) |
+|---|---|---|---|---|
+| **Happy Hare MMU (EMU) on one toolhead, single spools on the others** | without AFC | `u1-emu.cfg` | `parallel` | set A, `--replace-t` |
+| Happy Hare MMUs on several toolheads | without AFC | `u1-emu.cfg`, [more lanes](Parallel_AFC_HappyHare.md#mmus-on-several-toolheads) | `parallel` | set A, `--replace-t` |
+| AFC units (Box Turtle) on two or more toolheads | with AFC | `u1-afc.cfg` | `parallel` | set A, `--replace-t` |
+| AFC unit on one toolhead, single spools on the others | with AFC | `u1-afc.cfg`, with the lanes of `Turtle_2` replaced by the `spool` blocks of `u1-emu.cfg` | `parallel` | set A, `--replace-t` |
+| Own lane motors | without AFC | `u1-steppers.cfg` | not used | set A, `--replace-t` |
+| U1 feeders plus one lane motor per toolhead | without AFC | `u1-native-plus-stepper.cfg` | not used | set A, `--replace-t` |
+| AFC, all filaments on one toolhead | with AFC | `u1-afc.cfg` | `framework` | set B, without `--replace-t` |
+| Happy Hare, all filaments on one toolhead | without AFC | `u1-happy-hare.cfg` | `framework` | set C, without `--replace-t` |
+
+* `parallel`: Klipper Parallel changes toolheads and lanes. While one toolhead
+  prints, the next filament is loaded completely into a parked one. This is
+  the full preload.
+* `framework`: AFC or Happy Hare changes the filament as before. Klipper
+  Parallel only moves the next one closer.
+* The choices of a row belong together. Do not mix rows.
+* A filament cutter in a toolhead needs one more setting:
+  [One MMU on one toolhead](Parallel_AFC_HappyHare.md#one-mmu-on-one-toolhead-with-a-filament-cutter).
+
+Happy Hare or AFC has to work by itself before you add Klipper Parallel.
+
 ## 1. Get the firmware image
 
 **From GitHub (recommended).** Download it from the
@@ -82,6 +108,9 @@ extended → klipper*.
 | `parallel/user/variables.cfg` | who does the tool changes, where to purge |
 | `parallel/user/materials.cfg` | temperatures and times, see [Materials](Parallel_Materials.md) |
 | `parallel/user/hooks.cfg` | only if you want your own G-Code or have a cutter |
+
+The [table at the top](#what-do-i-need-for-my-printer) says which layout and
+which `tool_changes` you need.
 
 | Lane layout | Hardware |
 |---|---|
@@ -216,8 +245,10 @@ several: `FLOW_CALIBRATE_EXTRUDERS=0,2`.
 
 ## 8. Slicer
 
-Choose the machine G-code and turn on the script that reads the tool
-changes: [OrcaSlicer settings](Parallel_Slicer.md).
+Turn on the script that reads the tool changes, and paste **one** set of
+machine G-code (A, B or C, see the [table at the
+top](#what-do-i-need-for-my-printer)): [OrcaSlicer
+settings](Parallel_Slicer.md).
 
 ## 9. Test
 

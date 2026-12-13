@@ -84,10 +84,12 @@ not have to be flashed again. Then read
 1. Download the firmware image from the
    [Releases page](https://github.com/supercrossed/u1-klipper-parallel/releases)
    and flash it from a USB stick.
-2. Copy the folder [`config/parallel`](config/parallel) to the printer and
+2. Look up your hardware in [What do I need for my
+   printer?](docs/Parallel_U1_Setup.md#what-do-i-need-for-my-printer)
+3. Copy the folder [`config/parallel`](config/parallel) to the printer and
    choose your lane layout.
-3. Change the machine G-code in OrcaSlicer.
-4. Work through the test plan.
+4. Paste one set of machine G-code into OrcaSlicer.
+5. Work through the test plan.
 
 Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
 
