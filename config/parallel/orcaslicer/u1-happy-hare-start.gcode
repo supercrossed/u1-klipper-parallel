@@ -1,6 +1,6 @@
 SET_PRINT_AUTO_BED_LEVELING ENABLE=1
 SET_TIME_LAPSE_CAMERA ENABLE=1
-;===== Snapmaker U1, Happy Hare changes the tools =====
+;===== Snapmaker U1, Happy Hare does the tool changes =====
 ; Machine start G-code. Based on the U1 profile of OrcaSlicer, 20260128.
 ; Use it with "tool_changes: framework" and the script without --replace-t.
 ; With the start G-code of the Happy Hare guide.
@@ -28,8 +28,8 @@ SET_PURIFIER_MODE MODE=3 DESIRE_TEMP=45 FAN_SPEED=0.6 DELAY_OFF=600 ; keep warm
 G28 X Y
 DEFECT_DETECT_NOODLE_FIRST
 
-;===== pick up the head with the MMU =====
-; Head 0: PICK_EXTRUDER    head 1: PICK_EXTRUDER1    and so on
+;===== pick up the toolhead with the MMU =====
+; Toolhead 0: PICK_EXTRUDER    toolhead 1: PICK_EXTRUDER1    and so on
 PICK_EXTRUDER
 M104 S140
 G90
@@ -48,7 +48,7 @@ G28 Z I140 J140
 ;===== is the plate there? =====
 DETECT_BED_PLATE
 
-;===== Happy Hare: load the first tool =====
+;===== Happy Hare: load the first lane =====
 M109 S{nozzle_temperature[initial_extruder]}
 MMU_START_LOAD_INITIAL_TOOL
 M104 S{nozzle_temperature[initial_extruder]}

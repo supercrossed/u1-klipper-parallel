@@ -11,12 +11,12 @@ before you print.
   `MANUAL_STEPPER ... BG=1`. The print head does not stop.
 * `[background_stepper]` for motors that only work in the background, with
   stops at a sensor
-* Preload filament into a parked toolhead while another head prints
-* Filament cutter in the head: it cuts before the head is parked, so that
-  the MMU can load the next lane while another head prints
+* Preload filament into a parked toolhead while another toolhead prints
+* Filament cutter in the toolhead: it cuts before the toolhead is parked, so that
+  the MMU can load the next lane while another toolhead prints
 * Temperatures, preheat time, distances and purge for every filament type
 * Lane layouts for own lane motors, the U1 feeders, AFC-Klipper-Add-On and
-  Happy Hare 4, also for one MMU (EMU) on one head. Happy Hare is
+  Happy Hare 4, also for one MMU (EMU) on one toolhead. Happy Hare is
   experimental
 * Background motion also works on other printers with current Klipper
   (`scripts/install_parallel.sh`)

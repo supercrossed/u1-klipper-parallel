@@ -9,7 +9,7 @@ Klipper plans the moves of the print head in one queue, the *lookahead
 queue*. It needs to know the next moves to keep the speed up. A command for
 another motor (`MANUAL_STEPPER`, `FORCE_MOVE`, the motors of AFC and Happy
 Hare) first asks "when does the last print move end?". To answer, Klipper
-has to empty the queue, and the head slows down to a stop.
+has to empty the queue, and the toolhead slows down to a stop.
 
 The part that generates the motor steps does not have this limit. Every
 motor has its own list of moves (*trapq*), and every MCU its own timed step
@@ -43,13 +43,13 @@ Klipper Parallel follows this rule directly and never asks the print queue.
   `AT=lookahead` starts exactly when the print reaches that line.
 * **Stops at sensors.** When the sensor switches, the engine calculates
   where the motor was at that moment and plans a new end position.
-* **Borrowed motors.** The extruder of a parked head, an AFC lane or a Happy
+* **Borrowed motors.** The extruder of a parked toolhead, an AFC lane or a Happy
   Hare gear motor can be borrowed. Afterwards its owner gets it back as it
   was.
 * **No stop for TMC drivers.** Klipper stops the print head when a motor
   with a TMC driver is switched on for the first time. Background motors
   skip that step.
-* **Protection.** If a tool change needs a head that still moves in the
+* **Protection.** If a tool change needs a toolhead that still moves in the
   background, it waits until that move is done. `M84` waits too.
 
 It is plain Python on the host computer. The firmware of the MCUs stays the
@@ -65,7 +65,7 @@ together, each with its own speed.
 | `[manual_stepper]`, `[background_stepper]` | yes |
 | lane or gear motors of AFC and Happy Hare, one motor per lane | yes |
 | one gear motor for all lanes (ERCF, Tradrack) | not while it feeds the print |
-| extruder of a parked head | yes |
+| extruder of a parked toolhead | yes |
 | feeders of the U1 | yes, but two lanes share a motor and run one after the other |
 | X, Y, Z and the extruder that prints | no, they belong to the print |
 
@@ -79,7 +79,7 @@ Z and E.
 |---|---|
 | `BG_STEPPER`, now and at an exact line | identical |
 | `MANUAL_STEPPER ... BG=1`, now and at an exact line | identical |
-| `BG_EXTRUDER_MOVE` of a parked head | identical |
+| `BG_EXTRUDER_MOVE` of a parked toolhead | identical |
 | all three motors at once | identical |
 | normal `MANUAL_STEPPER ... SYNC=0` | changed |
 
@@ -89,35 +89,35 @@ To test another Klipper version, add `--klipper <folder>`.
 ## Preloading (`parallel_lanes`)
 
 ```
-spool → lane motor → [staged sensor] → Y-merge → [head sensor] → extruder gears → nozzle
+spool → lane motor → [staged sensor] → Y-merge → [toolhead sensor] → extruder gears → nozzle
         "parked"       "staged"                                     "loaded"
 ```
 
-A **lane** feeds one **head**. A **tool** is a filament number of the
-slicer and belongs to one lane.
+A **lane** is one filament of an MMU. It feeds one **toolhead**. The slicer
+knows only **T numbers**: `T4` is one lane, and the config says which one.
 
-`PARALLEL_PREPARE T=4` does as much as possible for tool 4:
+`PARALLEL_PREPARE T=4` does as much as possible for T4:
 
-* **Its head is parked:** load it completely. Heat, pull the old filament
-  out, park the old lane, bring the new one to the head, push it into the
+* **Its toolhead is parked:** load it completely. Heat, pull the old filament
+  out, park the old lane, bring the new one to the toolhead, push it into the
   gears, cool down to standby.
-* **Its head is parked and has a cutter** (`idle_unload: cut`): the same, but
-  the old filament is pulled out cold. It was cut before the head was
+* **Its toolhead is parked and has a cutter** (`idle_unload: cut`): the same,
+  but the old filament is pulled out cold. It was cut before the toolhead was
   parked.
-* **Its head is printing:** bring the lane up to the Y-merge.
+* **Its toolhead is printing:** bring the lane up to the Y-merge.
 
 `PARALLEL_TOOL_CHANGE T=4` then has three possible ways:
 
 | Situation | What happens | Counted as |
 |---|---|---|
-| other head, already loaded | swap the head | fast |
-| other head, not ready | wait or load it now, then swap | fast if it only had to wait, else inline |
-| same head, other lane | unload and load, the lane is already close | inline |
-| other head, its old filament was not cut | pick it up, cut, unload and load | inline |
+| other toolhead, already loaded | swap the toolhead | fast |
+| other toolhead, not ready | wait or load it now, then swap | fast if it only had to wait, else inline |
+| same toolhead, other lane | unload and load, the lane is already close | inline |
+| other toolhead, its old filament was not cut | pick it up, cut, unload and load | inline |
 
-After every change the next tools of the plan are prepared. With two lanes
-per head, colours that follow each other should be on different heads. The
-slicer script writes into the file how many changes are head swaps.
+After every change the next lanes of the plan are preloaded. With two lanes
+per toolhead, colours that follow each other should be on different toolheads.
+The slicer script writes into the file how many changes are toolhead swaps.
 
 ### How does Klipper know what comes next?
 
@@ -128,14 +128,14 @@ before the print and adds a few lines:
 | Line in the file | Where | What the printer does with it |
 |---|---|---|
 | `PARALLEL_SET_SEQUENCE SEQ=0,3,0,5` | start | knows every tool change of the print, in order |
-| `PARALLEL_SET_MATERIAL T=3 MATERIAL=PETG TEMP=245` | start | knows filament type and temperature of every tool |
+| `PARALLEL_SET_MATERIAL T=3 MATERIAL=PETG TEMP=245` | start | knows filament type and temperature of every T number |
 | `PARALLEL_TOOL_ETA T=3 ETA=120` | several times | knows that T3 is needed in about 120 seconds, for preheating |
-| `PARALLEL_TOOL_CHANGE T=3` | instead of `T3` | changes the tool, then looks for the next ones |
+| `PARALLEL_TOOL_CHANGE T=3` | instead of `T3` | changes to that lane, then looks for the next ones |
 
 After every change the printer looks at the rest of the list. For **each**
-head it finds the next tool, and its lane. If that lane is not loaded and the
-head is parked, the preload starts at once. `preheat_time` before the swap,
-the head heats up.
+toolhead it finds the lane that is needed next. If that lane is not loaded and
+the toolhead is parked, the preload starts at once. `preheat_time` before the
+swap, the toolhead heats up.
 
 ### What you see in the console
 
@@ -146,15 +146,15 @@ parallel: cutting gate1 in extruder1
 ```
 
 With `verbose: True` also every single step. `PARALLEL_STATUS` shows the
-state of all heads and lanes, and the next tools.
+state of all toolheads and lanes, and what comes next.
 
-### When does a head cut?
+### When does a toolhead cut?
 
-Most cutters only work while the head is picked up. So the cut has to happen
-before the head is parked, at a time when the next filament is not needed
-yet. `PARALLEL_TOOL_CHANGE` looks at the tool plan of the print:
+Most cutters only work while the toolhead is picked up. So the cut has to happen
+before the toolhead is parked, at a time when the next filament is not needed
+yet. `PARALLEL_TOOL_CHANGE` looks at the plan of the print:
 
-* The head that is about to be parked needs **another** lane at its next
+* The toolhead that is about to be parked needs **another** lane at its next
   use: it runs `leave_gcode`, which calls your cutter macro.
 * It needs the **same** lane again, or is not used any more: no cut.
 
@@ -174,10 +174,10 @@ next moves.
 
 ## Safety
 
-* Unloading and loading **heats the parked head**. With a cutter in the head
-  (`idle_unload: cut`) only the loading needs heat.
-* The U1 pauses the print if any head runs out of filament. That check is
-  off for a parked head, but only while Klipper Parallel works on it.
+* Unloading and loading **heats the parked toolhead**. With a cutter in the
+  toolhead (`idle_unload: cut`) only the loading needs heat.
+* The U1 pauses the print if any toolhead runs out of filament. That check is
+  off for a parked toolhead, but only while Klipper Parallel works on it.
 * A lane with a staged sensor stops at the sensor. Without one, only the
   distance from the config is used.
 * While the U1 prints, a motor can pass a sensor by up to

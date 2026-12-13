@@ -130,7 +130,7 @@ class PostProcessTest(unittest.TestCase):
         self.assertFalse(any(re.match(r'^T\d+$', l) for l in L))
         prep = [l for l in L if l.startswith('PARALLEL_PREPARE')]
         self.assertGreaterEqual(len(prep), 6)
-        self.assertIn('same-head lane swaps: 1', r.stderr)
+        self.assertIn('lane changes on the same toolhead: 1', r.stderr)
     def write(self, *lines):
         with open(self.g, 'w') as f:
             f.write('\n'.join(lines) + '\n')

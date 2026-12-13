@@ -95,7 +95,7 @@ It can do two things a manual stepper can not:
 BG_EXTRUDER_MOVE EXTRUDER=extruder1 DISTANCE=-40 SPEED=20
 ```
 
-The active extruder is refused. If a tool change needs this head while it
+The active extruder is refused. If a tool change needs this toolhead while it
 moves, the change waits for the end of the move.
 
 ## Is it really without a stop?

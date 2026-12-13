@@ -1,6 +1,6 @@
 SET_PRINT_AUTO_BED_LEVELING ENABLE=1
 SET_TIME_LAPSE_CAMERA ENABLE=1
-;===== Snapmaker U1, AFC changes the tools =====
+;===== Snapmaker U1, AFC does the tool changes =====
 ; Machine start G-code. Based on the U1 profile of OrcaSlicer, 20260128.
 ; Use it with "tool_changes: framework" and the script without --replace-t.
 ; With the changes of AFC's own U1 start G-code (20251222).
@@ -21,13 +21,13 @@ SET_PURIFIER_MODE MODE=1 DESIRE_TEMP=45 ALARM_TEMP=51 FAN_SPEED=0.6 DELAY_OFF=0 
 SET_PURIFIER_MODE MODE=3 DESIRE_TEMP=45 FAN_SPEED=0.6 DELAY_OFF=600 ; keep warm
 {endif}
 
-; AFC needs X, Y and Z to be homed before the first tool
+; AFC needs X, Y and Z to be homed before the first tool change
 G28
 
-;===== can every head be picked up? =====
+;===== can every toolhead be picked up? =====
 SM_PRINT_CHECK_SWITCH_EXTRUDER
 
-;===== first tool =====
+;===== first filament =====
 ; Only this one. AFC loads and purges the others later.
 T{initial_extruder}
 

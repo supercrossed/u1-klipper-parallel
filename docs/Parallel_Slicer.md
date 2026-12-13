@@ -1,8 +1,8 @@
 # OrcaSlicer settings and machine G-code
 
-The printer can only preload a tool if it knows what comes next. A script
-reads the finished G-Code file and adds the tool order, filament types,
-temperatures and the time to the next change.
+The printer can only preload a lane if it knows what comes next. A script
+reads the finished G-Code file and adds the order of the filaments, filament
+types, temperatures and the time to the next change.
 
 You change three things:
 
@@ -41,7 +41,7 @@ Linux:    /usr/bin/python3 "/path/to/parallel_preload.py" --replace-t --lookahea
 
 ### `--replace-t`: yes or no?
 
-| Who changes the tools | Use |
+| Who does the tool changes | Use |
 |---|---|
 | Klipper Parallel (own lane motors, U1 feeders, AFC or Happy Hare with `tool_changes: parallel`) | `--replace-t` |
 | AFC or Happy Hare (`tool_changes: framework`) | leave it out |
@@ -52,7 +52,7 @@ Linux:    /usr/bin/python3 "/path/to/parallel_preload.py" --replace-t --lookahea
 a printer profile of your own.
 
 There is no single G-code for everything. It depends on your printer and on
-who changes the tools (`tool_changes` in `user/variables.cfg`).
+who does the tool changes (`tool_changes` in `user/variables.cfg`).
 
 ### Which one do I need?
 
@@ -60,7 +60,7 @@ who changes the tools (`tool_changes` in `user/variables.cfg`).
 the standard U1 profile of OrcaSlicer plus the start G-code of the AFC and
 Happy Hare guides. They are also on the printer, in `parallel/orcaslicer/`.
 
-| Field | Klipper Parallel changes the tools | AFC changes the tools | Happy Hare changes the tools |
+| Field | Klipper Parallel does the tool changes | AFC does the tool changes | Happy Hare does the tool changes |
 |---|---|---|---|
 | `tool_changes` | `parallel` | `framework` | `framework` |
 | Script | with `--replace-t` | without | without |
@@ -80,39 +80,40 @@ Happy Hare guides. They are also on the printer, in `parallel/orcaslicer/`.
 
 ### What is different from the standard U1 profile
 
-The standard start G-code feeds, calibrates and primes every head before the
+The standard start G-code feeds, calibrates and primes every toolhead before the
 print. With an MMU this would load and unload filament for minutes, or use
 the wrong feeder.
 
 | Part of the profile | Klipper Parallel | AFC | Happy Hare |
 |---|---|---|---|
-| `SM_PRINT_AUTO_FEED`, `SM_PRINT_FLOW_CALIBRATE` for every head | off. Turn it on for heads with one spool, see below | off | off |
-| `M104 S0` for every head | removed, it would turn off the heat of a preload | removed | removed |
-| Test that picks up every used head | earlier, before the first tool | kept | removed |
-| First tool | `T` once, not three times | `T` once | `MMU_START_LOAD_INITIAL_TOOL` |
+| `SM_PRINT_AUTO_FEED`, `SM_PRINT_FLOW_CALIBRATE` for every toolhead | off. Turn it on for toolheads with one spool, see below | off | off |
+| `M104 S0` for every toolhead | removed, it would turn off the heat of a preload | removed | removed |
+| Test that picks up every used toolhead | earlier, before the first filament | kept | removed |
+| First filament | `T` once, not three times | `T` once | `MMU_START_LOAD_INITIAL_TOOL` |
 | Homing at the start | X Y | X Y Z, AFC needs it | X Y |
 | Nozzle cleaning, plate check, bed mesh, start line | same | same | same |
 | Change filament | no waiting (`M109`) before the swap and no `SM_PRINT_PREEXTRUDE_FILAMENT`. The macros heat and purge | one line from the AFC guide | one line from the Happy Hare guide |
 
-**Heads with one spool on the U1's own feeder.** In `u1-parallel-start` remove
-the `;` in front of the two lines of that head. For the spool on head 0:
+**Toolheads with one spool on the U1's own feeder.** In `u1-parallel-start`
+remove the `;` in front of the two lines of that toolhead. For the spool on
+toolhead 0:
 
 ```gcode
 SM_PRINT_AUTO_FEED EXTRUDER=0
 SM_PRINT_FLOW_CALIBRATE EXTRUDER=0
 ```
 
-Leave the `;` for heads with an MMU or with more than one lane.
+Leave the `;` for toolheads with an MMU or with more than one lane.
 
-**Happy Hare on another head than head 0:** change `PICK_EXTRUDER` in the
-start G-code, for example to `PICK_EXTRUDER1` for head 1.
+**Happy Hare on another toolhead than toolhead 0:** change `PICK_EXTRUDER` in
+the start G-code, for example to `PICK_EXTRUDER1` for toolhead 1.
 
 ### The general version, for every other printer
 
 Take your own G-code and add the lines from here. Lines that start with
 `; ----` are the places for your own commands.
 
-**Klipper Parallel changes the tools**
+**Klipper Parallel does the tool changes**
 
 Machine start G-code:
 
@@ -120,7 +121,7 @@ Machine start G-code:
 _PRINT_START_PARALLEL
 ; ---- add your start G-code macro here, for example: ----
 PRINT_START EXTRUDER={nozzle_temperature_initial_layer[initial_tool]} BED=[bed_temperature_initial_layer_single] TOOL={initial_tool}
-; ---- only the first tool, the others are loaded later ----
+; ---- only the first filament, the others are loaded later ----
 T{initial_tool}
 ; ---- add your purge line here ----
 ```
@@ -143,7 +144,7 @@ PRINT_END
 
 Also put `_CANCEL_PRINT_PARALLEL` into your `CANCEL_PRINT` macro.
 
-**AFC changes the tools**
+**AFC does the tool changes**
 
 Machine start G-code:
 
@@ -166,7 +167,7 @@ T[next_extruder] PURGE_LENGTH=[flush_length]
 
 Machine end G-code: as above.
 
-**Happy Hare changes the tools**
+**Happy Hare does the tool changes**
 
 Machine start G-code:
 
@@ -203,11 +204,11 @@ MMU_END
 PRINT_END
 ```
 
-These lines are from the
-[AFC slicer guide](https://www.afcproject.dev/installation/slicer-setup.html)
-and the
-[Happy Hare slicer guide](https://moggieuk.github.io/Happy-Hare-Doc/Slicer-Setup/).
-If they change there, use theirs and keep `_PRINT_START_PARALLEL` and
+These lines are from the [AFC slicer
+guide](https://www.afcproject.dev/installation/slicer-setup.html) and the
+[Happy Hare slicer
+guide](https://moggieuk.github.io/Happy-Hare-Doc/Slicer-Setup/). If they
+change there, use theirs and keep `_PRINT_START_PARALLEL` and
 `_PRINT_END_PARALLEL`.
 
 ### Machine end G-code on the U1
@@ -240,27 +241,28 @@ G-code yourself:
 ```
 
 The script looks for lines that start with `T4`. It also understands
-`T4 PURGE_LENGTH=...`. `T1 A0` is a command of the U1 for a head, it is not
+`T4 PURGE_LENGTH=...`. `T1 A0` is a command of the U1 for a toolhead, it is not
 changed.
 
 ## 3. Other settings
 
 | Where | Setting | Value |
 |---|---|---|
-| Printer → Extruders | number of extruders | one per tool, for example 8 |
-| Printer → Extruders | nozzle and limits of tools 5 to 8 | same as tools 1 to 4 |
+| Printer → Extruders | number of extruders | one per lane, for example 8 |
+| Printer → Extruders | nozzle and limits of extruders 5 to 8 | same as 1 to 4 |
 | Printer → Multimaterial | Single extruder multi material | off |
 | Process → Multimaterial | Prime tower | on |
 | Process → Multimaterial | Ooze prevention | off, see below |
-| Printer → Extruder | Retraction when switching material: length and extra length on restart | 0 for every tool that shares its head with other lanes, and for every tool of AFC or Happy Hare. Keep the standard for a head with one spool |
+| Printer → Extruder | Retraction when switching material: length and extra length on restart | 0 for every lane that shares its toolhead with other lanes, and for every lane of AFC or Happy Hare. Keep the standard for a toolhead with one spool |
 | Filament | Filament type | correct, it selects the section in `materials.cfg` |
 | Filament → Multimaterial | Ramming for multi-tool setups | off, tip shaping is in `variables.cfg` |
 
-**Extruder number = tool + 1.** Extruder 1 in OrcaSlicer is `T0`.
+**Extruder number = T number + 1.** Extruder 1 in OrcaSlicer is `T0`. OrcaSlicer
+calls every filament an extruder. Your printer still has four toolheads.
 
-Which head prints which tool is in your lane layout (`tools:`):
+Which toolhead prints which T number is in your lane layout (`tools:`):
 
-| Layout | Extruders | Head 0 | Head 1 | Head 2 | Head 3 |
+| Layout | Extruders | Toolhead 0 | Toolhead 1 | Toolhead 2 | Toolhead 3 |
 |---|---|---|---|---|---|
 | `u1-steppers.cfg`, `u1-native-plus-stepper.cfg` | 8 | T0, T4 | T1, T5 | T2, T6 | T3, T7 |
 | `u1-emu.cfg` | 7 | T0 | T1, T4, T5, T6 | T2 | T3 |
@@ -271,7 +273,7 @@ AFC also needs *Wipe tower type*: Type 2. Turn *Purge in prime tower* off if
 AFC purges with its `POOP` macro.
 
 **Ooze prevention and preheating.** OrcaSlicer can cool and preheat parked
-tools too. Use either that or Klipper Parallel:
+toolheads too. Use either that or Klipper Parallel:
 
 * Klipper Parallel (recommended): turn ooze prevention off in OrcaSlicer.
 * OrcaSlicer: set `preheat_time: 0` in `[parallel_material default]` and
@@ -287,13 +289,13 @@ If both are on, the commands in the print file win.
 | `"slicer"` | none, less waste position use | has to be large enough for a full colour change |
 | `"custom"` | your macro | as you like |
 
-**Which colour on which tool?** Colours that follow each other often
-belong on **different** heads. Only then can the next one be loaded in
+**Which colour on which lane?** Colours that follow each other often
+belong on **different** toolheads. Only then can the next one be loaded in
 advance. The first lines of the processed file tell you how many changes are
 fast:
 
 ```
-; parallel_preload: tool changes: 7 (fast head swaps: 6, same-head lane swaps: 1, unmapped: 0)
+; parallel_preload: tool changes: 7 (fast toolhead swaps: 6, lane changes on the same toolhead: 1, unmapped: 0)
 ```
 
 For this line the script has to know your lanes:
@@ -306,12 +308,12 @@ Try it with the [multicolour cube](Parallel_Test_Cube.md).
 | Option | Default | Meaning |
 |---|---|---|
 | `--replace-t` | off | `T<n>` becomes `PARALLEL_TOOL_CHANGE T=<n>` |
-| `--lookahead N` | 1 | preload the next N tools after each change (one per head) |
+| `--lookahead N` | 1 | preload the next N lanes after each change (one per toolhead) |
 | `--lead-time S` | 0 | preload S seconds before the change. `preload_lead_time` in `materials.cfg` is the better choice |
 | `--no-materials` | | do not send filament types and temperatures |
 | `--no-eta` | | do not send the time to the next change. `preheat_time` then has no effect |
 | `--printer-cfg FILE` | | file with your `[parallel_lane]` sections |
-| `--mode prepare\|sequence\|none` | prepare | `sequence`: only send the tool order |
+| `--mode prepare\|sequence\|none` | prepare | `sequence`: only send the order |
 | `--accel`, `--max-velocity` | 5000, 500 | for the time estimate |
 | `--force` | | process a file again |
 | `-o FILE` | | write a new file instead of changing this one |

@@ -1,4 +1,4 @@
-;===== Snapmaker U1, Klipper Parallel changes the tools =====
+;===== Snapmaker U1, Klipper Parallel does the tool changes =====
 ; Change filament G-code. Based on the U1 profile of OrcaSlicer, 20260607.
 ; Without the waiting for the temperature (M109) and SM_PRINT_PREEXTRUDE_
 ; FILAMENT of the profile: preheating, waiting and purging is done by

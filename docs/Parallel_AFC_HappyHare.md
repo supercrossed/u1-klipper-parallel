@@ -16,7 +16,7 @@ Neither has run together with Klipper Parallel on a real printer yet.
 None of their files is replaced. Klipper Parallel borrows their motors while
 it needs them.
 
-## Who changes the tools?
+## Who does the tool changes?
 
 Set it in `parallel/user/variables.cfg`:
 
@@ -28,18 +28,20 @@ tool_changes: framework
 | | `framework` (start with this) | `parallel` (the full preload) |
 |---|---|---|
 | Tool change by | AFC / Happy Hare, as before | Klipper Parallel |
-| During the print | the next filament moves up to the hub | the parked head is unloaded and loaded completely |
+| During the print | the next filament moves up to the hub | the parked toolhead is unloaded and loaded completely |
 | What you gain | the way to the hub | the whole unload and load |
 | Slicer script | without `--replace-t` | with `--replace-t` |
 | Machine G-code ([files](Parallel_Slicer.md#which-one-do-i-need)) | the one for AFC or Happy Hare | the one for Klipper Parallel |
 | Works with | AFC, Happy Hare | AFC, Happy Hare 4 |
 
 **How much time does it save?** The big gain needs `parallel` and filaments
-that follow each other on different heads. If one MMU feeds only one head,
-there is no parked head to preload, and only the way to the hub is saved.
+that follow each other on different toolheads. If one MMU feeds only one
+toolhead, there is no parked toolhead to preload, and only the way to the hub
+is saved.
 
-One MMU on one head works well if **another head prints in between**. See
-[One MMU on one head](#one-mmu-on-one-head-with-a-filament-cutter).
+One MMU on one toolhead works well if **another toolhead prints in between**.
+See
+[One MMU on one toolhead](#one-mmu-on-one-toolhead-with-a-filament-cutter).
 
 ## AFC
 
@@ -47,17 +49,17 @@ One MMU on one head works well if **another head prints in between**. See
 
 * Flash the image with AFC (`U1_extended-afc-parallel_...`) and turn on
   *AFC-Klipper-Add-On* in the firmware settings page.
-* Set AFC up with the
-  [AFC guide for the U1](https://afcproject.dev/initial-startup/01-overview.html#snapmaker-u1)
+* Set AFC up with the [AFC guide for the
+  U1](https://afcproject.dev/initial-startup/01-overview.html#snapmaker-u1)
   until `T0`, `T1` and so on work without Klipper Parallel.
 
 ### 2. AFC files to check (`config/AFC/`)
 
 | File | Section | Check |
 |---|---|---|
-| `AFC_Hardware.cfg` | `[AFC_extruder e0]` ... `[AFC_extruder e3]` | one per head. Its name is used in the unit |
-| | | if an MMU feeds this head instead of the U1 feeder: remove `custom_load_cmd`, `feed_module` and `feed_channel`, they are for the U1 feeder |
-| `AFC_Turtle_1.cfg` | `[AFC_BoxTurtle Turtle_1]` | `extruder: e0`, the head this unit feeds. A second unit: `extruder: e1` |
+| `AFC_Hardware.cfg` | `[AFC_extruder e0]` ... `[AFC_extruder e3]` | one per toolhead. Its name is used in the unit |
+| | | if an MMU feeds this toolhead instead of the U1 feeder: remove `custom_load_cmd`, `feed_module` and `feed_channel`, they are for the U1 feeder |
+| `AFC_Turtle_1.cfg` | `[AFC_BoxTurtle Turtle_1]` | `extruder: e0`, the toolhead this unit feeds. A second unit: `extruder: e1` |
 | | `[AFC_stepper lane1]` | the lane names and `dist_hub` are needed below |
 | | `[AFC_hub Turtle_1]` | `afc_bowden_length` is needed below |
 | `AFC.cfg` | `[AFC]` | `default_material_temps`: used if the slicer sends no temperature |
@@ -68,12 +70,12 @@ unit: the second Box Turtle has `lane5` to `lane8`.
 ### 3. Klipper Parallel files
 
 In `parallel.cfg` choose `lanes/u1-afc.cfg`. The example has two Box
-Turtles: `Turtle_1` on head 0 (T0 to T3) and `Turtle_2` on head 1 (T4 to
+Turtles: `Turtle_1` on toolhead 0 (T0 to T3) and `Turtle_2` on toolhead 1 (T4 to
 T7). For every lane set:
 
 ```ini
 [parallel_lane lane5]
-head: extruder1                                # the head of this unit
+head: extruder1                                # the toolhead of this unit
 tools: 4                                       # the same T number as in AFC
 driver: afc
 afc_lane: lane5                                # [AFC_stepper lane5]
@@ -86,15 +88,15 @@ load_distance: 1755                            # afc_bowden_length + 30
 `staged_offset` has to be negative. All lanes of a unit go through one hub,
 and a filament waiting in it would block the others.
 
-Lane with its own tube to the head (`hub: direct`): leave out
+Lane with its own tube to the toolhead (`hub: direct`): leave out
 `staged_sensor`, set `staged_offset: 0` and let it wait a bit before the
-head.
+toolhead.
 
 ### 4. Things to know
 
-* AFC's `T0`, `T1`, ... stay AFC commands. Klipper Parallel swaps heads with
+* AFC's `T0`, `T1`, ... stay AFC commands. Klipper Parallel swaps toolheads with
   the U1's own `PICK_EXTRUDER` commands and does not touch them.
-* When Klipper Parallel loads a parked head, it tells AFC which lane is
+* When Klipper Parallel loads a parked toolhead, it tells AFC which lane is
   loaded there.
 * Filament types and temperatures come from AFC if the slicer does not send
   them.
@@ -123,12 +125,12 @@ Names are for Happy Hare 4. "unit0" is the name of your unit.
 
 | File | Look for | What to do |
 |---|---|---|
-| `mmu_hardware.cfg` | `extruder_name` in `[mmu_unit unit0]` | **change it** if the MMU is not on the first head: `extruder1` for head 1 |
+| `mmu_hardware.cfg` | `extruder_name` in `[mmu_unit unit0]` | **change it** if the MMU is not on the first toolhead: `extruder1` for toolhead 1 |
 | | `[mmu_stepper unit0_gear]`, `[mmu_stepper unit0_gear_1]`, ... | use the names for `lease_stepper`. The first one has no number |
 | | `mmu_exit_switch_pin_<n>` or `mmu_shared_exit_switch_pin` | tells you which `staged_sensor` you have |
 | `mmu_parameters.cfg` | `gate_homing_endstop` | the sensor Happy Hare homes to, use the same one |
 | | `gate_parking_distance` | helps with `staged_distance` |
-| `mmu_macro_vars.cfg` | `[gcode_macro _MMU_CUT_TIP_VARS]` | only with a cutter in the head, see below |
+| `mmu_macro_vars.cfg` | `[gcode_macro _MMU_CUT_TIP_VARS]` | only with a cutter in the toolhead, see below |
 
 ### 3. Klipper Parallel files
 
@@ -136,22 +138,22 @@ Choose one layout in `parallel.cfg`:
 
 | Layout | Use it if | `tool_changes` |
 |---|---|---|
-| `lanes/u1-happy-hare.cfg` | Happy Hare changes the tools | `framework` |
-| `lanes/u1-emu.cfg` | the MMU is on one head, the other heads have one spool each | `parallel` |
+| `lanes/u1-happy-hare.cfg` | Happy Hare does the tool changes | `framework` |
+| `lanes/u1-emu.cfg` | the MMU is on one toolhead, the other toolheads have one spool each | `parallel` |
 
 Then set for every gate:
 
 ```ini
 [parallel_lane gate1]
-head: extruder1                                # the head of the MMU
-tools: 4                                       # tool number in the slicer
+head: extruder1                                # the toolhead of the MMU
+tools: 4                                       # T number in the slicer
 driver: happy_hare
 hh_gate: 1
 lease_stepper: mmu_stepper unit0_gear_1
 staged_sensor: switch:filament_switch_sensor mmu_exit_1
 staged_distance: 30                            # rest position to sensor
 staged_offset: 50                              # go on this far behind it
-load_distance: 600                             # from there to the head
+load_distance: 600                             # from there to the toolhead
 ```
 
 | Sensor of your MMU | `staged_sensor` | `staged_offset` |
@@ -164,9 +166,9 @@ With several units the shared sensor is called `<unit>:mmu_shared_exit`.
 ### 4. Things to know
 
 * Happy Hare defines macros named `T0`, `T1`, ... The U1 has commands with the
-  same names for its heads, and Klipper would not start. Klipper Parallel
-  keeps both: `T1` is Happy Hare's tool 1, `T1 A0` is head 1. The macros of
-  the U1 use `T1 A0`.
+  same names for its toolheads, and Klipper would not start. Klipper Parallel
+  keeps both: `T1` is the lane that Happy Hare uses for T1, `T1 A0` is
+  toolhead 1. The macros of the U1 use `T1 A0`.
 * Nothing is moved while Happy Hare is busy. The gate that Happy Hare has
   selected is not moved as long as its filament is loaded.
 * Filament types and temperatures come from the gate map if the slicer does
@@ -175,30 +177,30 @@ With several units the shared sensor is called `<unit>:mmu_shared_exit`.
 * With `tool_changes: parallel`:
   * Happy Hare is told after every change what is loaded
     (`MMU_RECOVER GATE=.. LOADED=..`). It can watch one gate, so it only
-    watches the MMU while its head prints.
+    watches the MMU while its toolhead prints.
   * Use `PARALLEL_TOOL_CHANGE` only. Happy Hare's `T` commands, `MMU_LOAD`
-    and `MMU_UNLOAD` are for the time between prints. If you used them, run
-    `PARALLEL_LANE_SET` for the lanes that changed.
+    and `MMU_UNLOAD` are for the time between prints. Klipper Parallel sees
+    by itself what they loaded or unloaded.
   * Leave `MMU_START_SETUP`, `MMU_START_LOAD_INITIAL_TOOL` and `MMU_END`
     out of the machine G-code.
 
-## One MMU on one head, with a filament cutter
+## One MMU on one toolhead, with a filament cutter
 
-The example: head 0 has one spool. Head 1 has a 4 lane EMU with Happy Hare.
-The cutter in head 1 only works while this head is picked up.
+The example: toolhead 0 has one spool. Toolhead 1 has a 4 lane EMU with Happy
+Hare, lanes 0 to 3 (Happy Hare calls them gates). The cutter in toolhead 1
+only works while this toolhead is picked up.
 
 ```
-head 1 prints T1 → cut → park → head 0 prints
-                                 meanwhile: the EMU pulls lane 1 back,
-                                 loads lane 2 into head 1, heats it
-                         head 1 prints T4 ← only a head swap
+toolhead 1 prints lane 0 (T1) → cut → park → toolhead 0 prints
+    meanwhile: the EMU pulls lane 0 back, loads lane 1 into toolhead 1
+toolhead 1 prints lane 1 (T4) ← only a toolhead swap
 ```
 
-1. **Before head 1 is parked, it cuts.** Klipper Parallel looks at the tool
-   plan of the print. It cuts only if head 1 needs another lane next time.
-2. **While head 0 prints**, the old filament is pulled out cold and the next
+1. **Before toolhead 1 is parked, it cuts.** Klipper Parallel knows the order
+   of all changes. It cuts only if toolhead 1 needs another lane next time.
+2. **While toolhead 0 prints**, the old filament is pulled out cold and the next
    one is loaded.
-3. **The next change is a head swap** and a purge.
+3. **The next change is a toolhead swap** and a purge.
 
 The cut itself is your macro. Klipper is not changed for it.
 
@@ -238,7 +240,7 @@ The cut itself is your macro. Klipper is not changed for it.
 
 ### Test the cut
 
-With head 1 picked up, the axes homed, and filament in it:
+With toolhead 1 picked up, the axes homed, and filament in it:
 
 ```gcode
 M104 S220              ; some cutters need a hot nozzle for the retract
@@ -251,33 +253,34 @@ Then the whole chain with a print:
 
 ### What if it could not cut?
 
-Without a plan, or with another order than planned, the parked head still
-holds an uncut filament. Then the new lane only waits before the head. At
-the change the printer picks up head 1, cuts, and loads the lane there. This
+Without a plan, or with another order than planned, the parked toolhead still
+holds an uncut filament. Then the new lane only waits before the toolhead. At
+the change the printer picks up toolhead 1, cuts, and loads the lane there. This
 takes longer, but nothing breaks. `PARALLEL_STATUS` counts it as "inline".
 
 ### Without a cutter
 
-Keep `idle_unload: retract`. The parked head heats up and pulls the filament
+Keep `idle_unload: retract`. The parked toolhead heats up and pulls the filament
 out hot.
 
-### MMUs on several heads
+### MMUs on several toolheads
 
-Heads 1, 2 and 3 can each have their own MMU, with any number of lanes.
+Toolheads 1, 2 and 3 can each have their own MMU, with any number of lanes.
 Example:
 
-| Head 0 | Head 1 | Head 2 | Head 3 |
+| Toolhead 0 | Toolhead 1 | Toolhead 2 | Toolhead 3 |
 |---|---|---|---|
 | prints from its spool | gets lane 3 | | |
 | parked | prints | gets its lane 5 | |
 | | cut, gets its next lane | prints | gets its next lane |
 
-While one head prints, all other heads get the lane that they need next. The
-more the colours move from head to head, the more time there is to preload.
+While one toolhead prints, all other toolheads get the lane that they need
+next. The more the colours move from toolhead to toolhead, the more time there
+is to preload.
 
-With Happy Hare 4, set up one unit per head:
+With Happy Hare 4, set up one unit per toolhead:
 
-| | Head 1 | Head 2 | Head 3 |
+| | Toolhead 1 | Toolhead 2 | Toolhead 3 |
 |---|---|---|---|
 | unit in `mmu_hardware_<unit>.cfg` | `unit0` | `unit1` | `unit2` |
 | `extruder_name` | `extruder1` | `extruder2` | `extruder3` |
@@ -286,11 +289,11 @@ With Happy Hare 4, set up one unit per head:
 | `staged_sensor: switch:filament_switch_sensor` | `mmu_exit_0` to `mmu_exit_3` | `mmu_exit_4` to `mmu_exit_7` | `mmu_exit_8` to `mmu_exit_11` |
 
 The gate and sensor numbers go on from unit to unit, the numbers of the gear
-motors start again. Start with `lanes/u1-emu.cfg`, remove the spools of heads
-2 and 3, and add one `[parallel_lane]` block per lane with a free tool
-number. Set `idle_unload: cut` for every head with a cutter.
+motors start again. Start with `lanes/u1-emu.cfg`, remove the spools of
+toolheads 2 and 3, and add one `[parallel_lane]` block per lane with a free T
+number. Set `idle_unload: cut` for every toolhead with a cutter.
 
-The U1 limits how many heads heat at the same time. If changes wait for
+The U1 limits how many toolheads heat at the same time. If changes wait for
 heat, increase `preheat_time`.
 
 ### The same with AFC
@@ -300,7 +303,7 @@ Choose `tool_changes: parallel`, `idle_unload: cut`, and call `AFC_CUT` in
 
 ## How AFC and Happy Hare know about the filament
 
-A staged filament is closer to the head than they expect. Klipper Parallel
+A staged filament is closer to the toolhead than they expect. Klipper Parallel
 notes how far it went behind their reference sensor, and their next load
 moves that much less. They still check their own sensors and stay in control
 of the load.

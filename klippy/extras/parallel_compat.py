@@ -236,10 +236,15 @@ class FrameworkCompat(object):
         lane.staged_travel = 0.
         lane.ref_travel = None
         lane.set_state(pl.LANE_PARKED)
-    def _mirror_loaded(self, lane, loaded):
+    def _mirror_loaded(self, lane, loaded, unloaded):
         """Copy the framework's loaded state, but keep lanes that Klipper
-        Parallel loaded itself (the framework may not know about them)."""
+        Parallel loaded itself, as long as the framework does not know about
+        them.  Both arguments are False while the framework is not sure."""
         head = lane.head
+        # It was loaded for the framework too, so the framework unloaded it
+        released = lane.framework_loaded and unloaded
+        if loaded or unloaded:
+            lane.framework_loaded = loaded
         if loaded:
             if head.loaded_lane is not lane:
                 other = head.loaded_lane
@@ -247,13 +252,17 @@ class FrameworkCompat(object):
                 if other is not None and other.state == pl.LANE_LOADED:
                     other.set_state(pl.LANE_PARKED)
             if lane.state != pl.LANE_LOADED:
+                # The framework loads up to the nozzle and cuts by itself
+                head.needs_prime = head.cut = False
                 lane.set_state(pl.LANE_LOADED)
                 lane.loaded_by = self.name
                 lane.staged_travel = 0.
                 lane.ref_travel = None
-        elif lane.state == pl.LANE_LOADED and lane.loaded_by == self.name:
+        elif lane.state == pl.LANE_LOADED and (
+                released or lane.loaded_by == self.name):
             if head.loaded_lane is lane:
                 head.loaded_lane = None
+                head.needs_prime = head.cut = False
             lane.set_state(pl.LANE_PARKED)
     def _mirror_present(self, lane, present):
         if present is None:
@@ -472,8 +481,8 @@ class AfcCompat(FrameworkCompat):
         if obj is None or lane.is_busy() and lane.state == pl.LANE_BUSY:
             return
         if not self.todo:
-            self._mirror_loaded(lane, bool(getattr(obj, 'tool_loaded',
-                                                   False)))
+            loaded = bool(getattr(obj, 'tool_loaded', False))
+            self._mirror_loaded(lane, loaded, not loaded)
         self._mirror_present(lane, getattr(obj, 'prep_state', None))
     def get_material(self, lane):
         obj = getattr(lane, 'afc_obj', None)
@@ -694,6 +703,10 @@ class HappyHareCompat(FrameworkCompat):
         # From now on our bookkeeping counts, not the mirrored one
         if lane.state == pl.LANE_LOADED:
             lane.loaded_by = 'parallel'
+        # Happy Hare knows one loaded gate.  What it is told here is not an
+        # unload by Happy Hare itself.
+        for other in self.lanes.values():
+            other.framework_loaded = False
         if not active:
             if getattr(mmu, 'gate_selected', -1) != lane.hh_gate or \
                getattr(mmu, 'filament_pos', None) == HH_POS_UNLOADED:
@@ -703,6 +716,7 @@ class HappyHareCompat(FrameworkCompat):
         self.mgr.gcode.run_script_from_command(
             "MMU_RECOVER GATE=%d LOADED=%d" % (lane.hh_gate, active))
         if active:
+            lane.framework_loaded = True
             self._set_runout(True)
     def _set_runout(self, enable):
         # v4, v3
@@ -722,7 +736,8 @@ class HappyHareCompat(FrameworkCompat):
         if pos is not None:
             self._mirror_loaded(
                 lane, pos >= HH_POS_LOADED
-                and getattr(mmu, 'gate_selected', -1) == gate)
+                and getattr(mmu, 'gate_selected', -1) == gate,
+                pos == HH_POS_UNLOADED)
         status = getattr(mmu, 'gate_status', None)
         if status is not None and gate < len(status) and status[gate] >= 0:
             self._mirror_present(lane, status[gate] > 0)

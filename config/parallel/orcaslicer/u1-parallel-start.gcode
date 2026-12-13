@@ -1,6 +1,6 @@
 SET_PRINT_AUTO_BED_LEVELING ENABLE=1
 SET_TIME_LAPSE_CAMERA ENABLE=1
-;===== Snapmaker U1, Klipper Parallel changes the tools =====
+;===== Snapmaker U1, Klipper Parallel does the tool changes =====
 ; Machine start G-code. Based on the U1 profile of OrcaSlicer, 20260128.
 ; Use it with "tool_changes: parallel", also if the lanes belong to AFC or
 ; Happy Hare. The slicer script needs --replace-t.
@@ -24,13 +24,13 @@ SET_PURIFIER_MODE MODE=3 DESIRE_TEMP=45 FAN_SPEED=0.6 DELAY_OFF=600 ; keep warm
 G28 X Y
 DEFECT_DETECT_NOODLE_FIRST
 
-;===== can every head be picked up? =====
-; Before the first tool: the first preloads start behind it
+;===== can every toolhead be picked up? =====
+; Before the first tool change: the first preloads start behind it
 SM_PRINT_CHECK_SWITCH_EXTRUDER
 
-;===== heads with one spool on the U1's own feeder =====
-; Remove the ; for every head that has ONE spool and no MMU.
-; Leave it for heads with an MMU or with several lanes.
+;===== toolheads with one spool on the U1's own feeder =====
+; Remove the ; for every toolhead that has ONE spool and no MMU.
+; Leave it for toolheads with an MMU or with several lanes.
 ;SM_PRINT_AUTO_FEED EXTRUDER=0
 ;SM_PRINT_FLOW_CALIBRATE EXTRUDER=0
 ;SM_PRINT_AUTO_FEED EXTRUDER=1
@@ -40,7 +40,7 @@ SM_PRINT_CHECK_SWITCH_EXTRUDER
 ;SM_PRINT_AUTO_FEED EXTRUDER=3
 ;SM_PRINT_FLOW_CALIBRATE EXTRUDER=3
 
-;===== first tool =====
+;===== first filament =====
 ; Only this one. Klipper Parallel loads and purges the others later.
 T{initial_extruder}
 G90
@@ -89,7 +89,7 @@ G0 Z5 F10000
 WAIT_CHAMBER_TEMP TIMEOUT=180
 M107
 
-; The other heads may load their first filament now. Remove the ; in the
+; The other toolheads may load their first filament now. Remove the ; in the
 ; next line if that disturbs the bed mesh.
 ;PARALLEL_WAIT
 ; ADAPTIVE=0 ADAPTIVE_MARGIN=0: OrcaSlicer has already calculated the area

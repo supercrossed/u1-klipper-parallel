@@ -551,6 +551,7 @@ class ParallelLane(object):
         # hub, Happy Hare gate sensor).  None = reference not passed
         self.ref_travel = None
         self.loaded_by = None       # 'parallel' or the framework's name
+        self.framework_loaded = False   # what the framework said last
         self.synced = False
         self.head = None
         self.op = None
@@ -714,7 +715,7 @@ class ParallelLanes(object):
             head = self.heads.get(lane.head_name)
             if head is None:
                 raise self.printer.config_error(
-                    "parallel_lane %s: unknown head '%s'"
+                    "parallel_lane %s: unknown toolhead '%s'"
                     % (lane.name, lane.head_name))
             lane.head = head
             head.lanes.append(lane)
@@ -722,7 +723,7 @@ class ParallelLanes(object):
             for t in lane.tools:
                 if t in self.tool_map:
                     raise self.printer.config_error(
-                        "Tool %d mapped to lanes %s and %s"
+                        "T%d mapped to lanes %s and %s"
                         % (t, self.tool_map[t].name, lane.name))
                 self.tool_map[t] = lane
         self._load_state()
@@ -730,11 +731,11 @@ class ParallelLanes(object):
             if lane.state != LANE_LOADED:
                 continue
             if lane.head.loaded_lane is not None:
-                logging.warning("parallel_lanes: head %s can not hold both"
+                logging.warning("parallel_lanes: toolhead %s can not hold both"
                                 " %s and %s", lane.head.name,
                                 lane.head.loaded_lane.name, lane.name)
                 lane.state = LANE_ERROR
-                lane.error = "two lanes loaded in one head"
+                lane.error = "two lanes loaded in one toolhead"
             else:
                 lane.head.loaded_lane = lane
                 lane.loaded_by = 'parallel'
@@ -747,7 +748,7 @@ class ParallelLanes(object):
             try:
                 head.get_lease()
             except self.printer.config_error as e:
-                logging.warning("parallel_lanes: head %s can not be prepared"
+                logging.warning("parallel_lanes: can not prepare toolhead %s"
                                 " in the background: %s", head.name, e)
     def _handle_shutdown(self):
         for obj in list(self.lanes.values()) + list(self.heads.values()):
@@ -875,12 +876,12 @@ class ParallelLanes(object):
             for h in self.heads.values():
                 if h.extruder_name == name or str(h.index) == str(name):
                     return h
-            raise self.printer.command_error("Unknown head '%s'" % (name,))
+            raise self.printer.command_error("Unknown toolhead '%s'" % (name,))
         return head
     def lane_for_tool(self, tool):
         lane = self.tool_map.get(tool)
         if lane is None:
-            raise self.printer.command_error("Tool %d is not mapped to a"
+            raise self.printer.command_error("T%d is not mapped to a"
                                              " lane" % (tool,))
         return lane
     def active_head(self):
@@ -1013,7 +1014,7 @@ class ParallelLanes(object):
         return self._wait_req(op, req, lane.motor.stop)
     def _check_head_parked(self, head):
         if head.is_active():
-            raise LaneError("head %s is active - can not prepare it in the"
+            raise LaneError("toolhead %s is active - can not prepare it in the"
                             " background" % (head.name,))
     def _extruder_move(self, op, head, distance, speed):
         self._check_head_parked(head)
@@ -1231,17 +1232,17 @@ class ParallelLanes(object):
         """staged -> loaded (filament to the head sensor, then gripped)"""
         head = lane.head
         if head.loaded_lane is not None and head.loaded_lane is not lane:
-            raise LaneError("head %s holds lane %s"
+            raise LaneError("toolhead %s holds lane %s"
                             % (head.name, head.loaded_lane.name))
         sensor = lane.get_sensor_for_toolhead()
         if sensor is not None and self.can_pause and sensor.get_state():
             # The seek would report success without moving anything
-            raise LaneError("head %s: toolhead sensor already sees filament"
-                            " - the head is not empty" % (head.name,))
+            raise LaneError("toolhead %s: its sensor already sees filament"
+                            " - the toolhead is not empty" % (head.name,))
         lane.motor.acquire()
         try:
             op.begin_lane(lane)
-            op.set_phase("load to head")
+            op.set_phase("load to toolhead")
             if sensor is not None:
                 req = self._lane_seek(op, lane, lane.load_distance, sensor,
                                       True, lane.toolhead_offset,
@@ -1320,10 +1321,10 @@ class ParallelLanes(object):
     def _unload_parked_head(self, op, head, old):
         op.set_phase("unload %s" % (old.name,))
         if head.idle_unload == 'none':
-            raise LaneError("head %s holds %s and idle_unload is 'none'"
+            raise LaneError("toolhead %s holds %s and idle_unload is 'none'"
                             % (head.name, old.name))
         if head.idle_unload == 'cut' and not head.cut:
-            raise LaneError("head %s: the filament of %s is not cut"
+            raise LaneError("toolhead %s: the filament of %s is not cut"
                             % (head.name, old.name))
         v = self.materials.value
         head.residue = self.materials.describe(old)
@@ -1685,13 +1686,13 @@ class ParallelLanes(object):
     def _register_commands(self):
         cmds = [
             ('PARALLEL_TOOL_CHANGE', self.cmd_PARALLEL_TOOL_CHANGE,
-             "Change to a tool using background prepared lanes/heads"),
+             "Change to a filament, its lane was preloaded"),
             ('PARALLEL_PREPARE', self.cmd_PARALLEL_PREPARE,
-             "Prepare a tool in the background (stage lane / load idle head)"),
+             "Preload the lane of a T number in the background"),
             ('PRELOAD_TOOL', self.cmd_PARALLEL_PREPARE,
              "Alias of PARALLEL_PREPARE"),
             ('PARALLEL_WAIT', self.cmd_PARALLEL_WAIT,
-             "Wait for background lane/head operations"),
+             "Wait for background lane/toolhead operations"),
             ('PARALLEL_SET_SEQUENCE', self.cmd_PARALLEL_SET_SEQUENCE,
              "Set the tool change sequence of the current print"),
             ('PARALLEL_LANE_STAGE', self.cmd_PARALLEL_LANE_STAGE,
@@ -1699,11 +1700,11 @@ class ParallelLanes(object):
             ('PARALLEL_LANE_PARK', self.cmd_PARALLEL_LANE_PARK,
              "Park a lane (retract to its rest position)"),
             ('PARALLEL_LANE_SET', self.cmd_PARALLEL_LANE_SET,
-             "Set lane state / head loaded lane bookkeeping"),
+             "Set lane state / toolhead loaded lane bookkeeping"),
             ('PARALLEL_HEAD_PREPARE', self.cmd_PARALLEL_HEAD_PREPARE,
-             "Prepare a parked head with a lane in the background"),
+             "Prepare a parked toolhead with a lane in the background"),
             ('PARALLEL_CUT', self.cmd_PARALLEL_CUT,
-             "Cut the filament of the active head (runs leave_gcode)"),
+             "Cut the filament of the active toolhead (runs leave_gcode)"),
             ('PARALLEL_SYNC_MMU', self.cmd_PARALLEL_SYNC_MMU,
              "Tell Happy Hare what is loaded (after a print)"),
             ('PARALLEL_CANCEL', self.cmd_PARALLEL_CANCEL,
@@ -1711,9 +1712,9 @@ class ParallelLanes(object):
             ('PARALLEL_UNSTAGE_ALL', self.cmd_PARALLEL_UNSTAGE_ALL,
              "Park every staged lane"),
             ('PARALLEL_STATUS', self.cmd_PARALLEL_STATUS,
-             "Report lanes, heads and tool mapping"),
+             "Report lanes, toolheads and T numbers"),
             ('PARALLEL_MAP', self.cmd_PARALLEL_MAP,
-             "Map a slicer tool to a lane (runtime, not saved)"),
+             "Map a T number to a lane (runtime, not saved)"),
         ]
         for name, func, desc in cmds:
             self.gcode.register_command(name, func, desc=desc)
@@ -1761,7 +1762,7 @@ class ParallelLanes(object):
     def cmd_PARALLEL_LANE_PARK(self, gcmd):
         lane = self.lookup_lane(gcmd.get('LANE'))
         if lane.state == LANE_LOADED:
-            raise gcmd.error("lane %s is loaded in %s - unload the head"
+            raise gcmd.error("lane %s is loaded in %s - unload the toolhead"
                              " first" % (lane.name, lane.head.name))
         op = self.start_op(lane, "park %s" % (lane.name,), self._proc_park,
                            lane, False)
@@ -1800,8 +1801,8 @@ class ParallelLanes(object):
             raise gcmd.error("lane %s is only staged by Klipper Parallel"
                              " (stage_only)" % (lane.name,))
         if head.needs_active_unload(lane):
-            raise gcmd.error("head %s holds %s and it is not cut: pick up the"
-                             " head, then PARALLEL_CUT"
+            raise gcmd.error("toolhead %s holds %s and it is not cut: pick it"
+                             " up, then PARALLEL_CUT"
                              % (head.name, head.loaded_lane.name))
         self._release_parked_heads()
         op = self.start_prepare(head, lane)
@@ -1810,7 +1811,7 @@ class ParallelLanes(object):
     def cmd_PARALLEL_CUT(self, gcmd):
         head = self.active_head()
         if head is None or head.loaded_lane is None:
-            raise gcmd.error("No lane is loaded in the active head")
+            raise gcmd.error("No lane is loaded in the active toolhead")
         self._cut_head(head, head.loaded_lane, self.current_tool)
     def cmd_PARALLEL_SYNC_MMU(self, gcmd):
         # After the print.  The active head last: Happy Hare knows only one
@@ -1849,7 +1850,7 @@ class ParallelLanes(object):
                 lane.tools = list(lane.config_tools)
                 for t in lane.tools:
                     self.tool_map[t] = lane
-            gcmd.respond_info("parallel: tool map reset to config")
+            gcmd.respond_info("parallel: T numbers reset to config")
             return
         tool = gcmd.get_int('T', minval=0)
         lane = self.lookup_lane(gcmd.get('LANE'))
@@ -1860,16 +1861,17 @@ class ParallelLanes(object):
         if tool not in lane.tools:
             lane.tools.append(tool)
         self._note_tools([])
-        gcmd.respond_info("parallel: T%d -> lane %s (head %s)"
+        gcmd.respond_info("parallel: T%d -> lane %s (toolhead %s)"
                           % (tool, lane.name, lane.head_name))
     def cmd_PARALLEL_STATUS(self, gcmd):
         eventtime = self.reactor.monotonic()
-        lines = ["parallel lanes (current tool %s, fast changes %d, inline %d)"
-                 % (self.current_tool, self.changes_fast,
+        lines = ["parallel lanes (current T%s, fast changes %d, inline %d)"
+                 % ('-' if self.current_tool is None else
+                    self.current_tool, self.changes_fast,
                     self.changes_inline)]
         for n, h in self.heads.items():
             st = h.get_status(eventtime)
-            lines.append("  head %s (%s): loaded=%s%s active=%s %s"
+            lines.append("  toolhead %s (%s): loaded=%s%s active=%s %s"
                          % (n, h.extruder_name, st['loaded_lane'] or '-',
                             " (cut)" if h.cut else "", st['active'],
                             st['op']))

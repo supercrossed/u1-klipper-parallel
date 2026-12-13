@@ -14,7 +14,7 @@ cd "$TMP/wiki"
 cp "$ROOT"/docs/Parallel_*.md "$ROOT/wiki/Home.md" .
 # Page links lose the .md suffix, links to files point to the repository
 sed -i -E \
-    -e 's/\]\((Parallel_[A-Za-z_0-9]+)\.md(#[^)]*)?\)/](\1\2)/g' \
+    -e 's/\]\((\.\.\/docs\/)?(Parallel_[A-Za-z_0-9]+)\.md(#[^)]*)?\)/](\2\3)/g' \
     -e "s|\]\(\.\./([^)]*)\)|](${REPO}/blob/main/\1)|g" \
     Home.md Parallel_*.md
 git add -A

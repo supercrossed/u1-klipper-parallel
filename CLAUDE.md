@@ -154,6 +154,10 @@ parked, and its runout monitoring is off during that time.
   G-code): no Z move in the macros unless Z is homed.
 * Do not change stock Klipper code for a printer specific feature. If a user
   has to adapt it, it belongs into a macro in `config/parallel/user/`.
+* The user must not have to tell us what AFC or Happy Hare loaded or
+  unloaded: `FrameworkCompat._mirror` copies it every second.
+  `lane.framework_loaded` tells an unload by the framework from "unloaded"
+  that we told Happy Hare ourselves.
 * Python 3 (U1 uses 3.x); match upstream Klipper style (4 spaces, 80 cols).
 
 ## How to test
@@ -241,6 +245,10 @@ and waits return immediately). Use the simulation harness for those.
 | GitHub workflows, firmware image | both run and pass, the two images are built. **Not flashed yet** |
 | Any real printer | **not run yet**. Test plan: `docs/Parallel_Testing.md` |
 
+* Words in the docs, config comments and messages: **toolhead** (not head)
+  for the physical one, **lane** for a filament of an MMU, **T number** for
+  the number in the G-Code. Not "tool 4". "Tool change" is fine. Options,
+  commands and code keep `head`, `tools`, `HEAD=`.
 * Keep the docs simple: short sentences, the general use first, the U1 as
   the example.
 * Next steps:

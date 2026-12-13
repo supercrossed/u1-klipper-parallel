@@ -42,7 +42,7 @@ Exactly one source:
 | `invert` | False | invert `switch_sensor` / `object_attr` |
 | `poll_interval` | 0.010 | `object_attr` poll period (s) |
 
-**Inline references.** Lane and head options that take a sensor accept a
+**Inline references.** Lane and toolhead options that take a sensor accept a
 section name, or one of these:
 
 * `switch:<object>` (filament sensor wrapper)
@@ -53,29 +53,29 @@ section name, or one of these:
 
 | Option | Default | Description |
 |---|---|---|
-| `tool_changes` | framework | who changes the tools of AFC and Happy Hare lanes: `framework` (AFC / Happy Hare, the lanes are only staged) or `parallel`. See [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
-| `change_gcode` | `T{params.HEAD_INDEX} A0` | swaps the head. The files in `config/parallel` use the `PICK_EXTRUDER` commands of the U1 instead, because AFC takes over the `T` commands |
-| `arrival_gcode` | – | after a head change |
-| `leave_gcode` | – | before a head with `idle_unload: cut` is parked, if its next use needs another lane. Cut the filament here. Needed for `cut` |
-| `unload_gcode` | – | same-head change: unload the ACTIVE head (tip form / cut / retract) |
-| `load_gcode` | – | same-head change: after the new lane reached the toolhead sensor |
+| `tool_changes` | framework | who does the tool changes of AFC and Happy Hare lanes: `framework` (AFC / Happy Hare, the lanes are only staged) or `parallel`. See [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
+| `change_gcode` | `T{params.HEAD_INDEX} A0` | swaps the toolhead. The files in `config/parallel` use the `PICK_EXTRUDER` commands of the U1 instead, because AFC takes over the `T` commands |
+| `arrival_gcode` | – | after a toolhead change |
+| `leave_gcode` | – | before a toolhead with `idle_unload: cut` is parked, if its next use needs another lane. Cut the filament here. Needed for `cut` |
+| `unload_gcode` | – | lane change on the same toolhead: unload the ACTIVE toolhead (tip form / cut / retract) |
+| `load_gcode` | – | lane change on the same toolhead: after the new lane reached its filament sensor |
 | `error_gcode` | – | runs (between print commands) when a background operation fails. Params: `OP`, `ERROR` |
-| `auto_prepare` | True | after every change, prepare the next tool of each head from the sequence |
-| `prepare_on_idle_heads` | True | False = never load or cut parked heads, only stage lanes |
-| `stage_same_head` | True | pre-stage the next lane of the active head |
+| `auto_prepare` | True | after every change, preload the next lane of each toolhead from the sequence |
+| `prepare_on_idle_heads` | True | False = never load or cut parked toolheads, only stage lanes |
+| `stage_same_head` | True | pre-stage the next lane of the active toolhead |
 | `wait_timeout` | 240 | max seconds a tool change waits for a preparation |
 | `verbose` | False | show every step in the console. The files in `config/parallel` set it to True. Start and end of a preload, cuts, waiting and errors are always shown |
-| `sync_framework` | True | tell AFC / Happy Hare which lane is loaded, if Klipper Parallel changes the tools |
-| `sync_u1_tool_map` | True | U1: `M104 T5` heats the head that tool 5 uses |
+| `sync_framework` | True | tell AFC / Happy Hare which lane is loaded, if Klipper Parallel does the tool changes |
+| `sync_u1_tool_map` | True | U1: `M104 T5` heats the toolhead that prints T5 |
 | `state_file` | U1: a file in its config folder, others: not saved | file for the lane states, so they survive a restart. `none` = do not save |
 
 **Parameters of the G-Code templates** (`change_gcode`, `arrival_gcode`,
-`leave_gcode`, `unload_gcode`, `load_gcode`): `params.TOOL`, `HEAD`, `HEAD_INDEX`,
-`EXTRUDER`, `LANE`, `OLD_LANE`, `NEW_LANE`, `MATERIAL`, `TEMP`,
+`leave_gcode`, `unload_gcode`, `load_gcode`): `params.TOOL`, `HEAD`,
+`HEAD_INDEX`, `EXTRUDER`, `LANE`, `OLD_LANE`, `NEW_LANE`, `MATERIAL`, `TEMP`,
 `OLD_MATERIAL`, `OLD_TEMP`, `PURGE_TEMP`, `LOAD_TEMP`, `UNLOAD_TEMP`,
 `UNLOAD_DISTANCE`, `GRIP_DISTANCE`, `PURGE_LENGTH`, `PURGE_SPEED`. They are
-explained in [Materials](Parallel_Materials.md#your-own-g-code).
-`{rawparams}` hands all of them on to a macro:
+explained in [Materials](Parallel_Materials.md#your-own-g-code). `{rawparams}`
+hands all of them on to a macro:
 
 ```ini
 arrival_gcode:
@@ -88,55 +88,55 @@ NAME is usually the extruder section name.
 
 | Option | Default | Description |
 |---|---|---|
-| `extruder` | NAME | extruder section of this head |
-| `index` | from the name | head index used by `change_gcode` (`extruder2` → 2) |
+| `extruder` | NAME | extruder section of this toolhead |
+| `index` | from the name | toolhead index used by `change_gcode` (`extruder2` → 2) |
 | `toolhead_sensor` | U1: `filament_motion_sensor e<index>_filament` | sensor before the extruder gears |
-| `runout_sensor` | U1: same object | filament sensor object muted during background work on the parked head |
-| `idle_unload` | retract | how to empty a parked head that holds another lane, see below |
+| `runout_sensor` | U1: same object | filament sensor object muted during background work on the parked toolhead |
+| `idle_unload` | retract | how to empty a parked toolhead that holds another lane, see below |
 | `idle_unload_temp` | 220 | heat to this before a `retract` unload (0 = cold) |
-| `idle_unload_distance` | 60 | head extruder retract (mm). Must clear the merge |
+| `idle_unload_distance` | 60 | toolhead extruder retract (mm). Must clear the merge |
 | `idle_unload_speed` | 15 | retract speed (mm/s) |
 | `idle_load_temp` | 0 | heat to this before the grip (0 = no heating) |
 | `grip_distance` | 20 | lane + extruder combined push after the toolhead sensor |
 | `grip_speed` | 5 | grip speed (mm/s) |
 | `grip_requires_heat` | True | wait for `idle_load_temp` before the grip |
-| `extruder_accel` | 500 | accel of background head extruder moves |
+| `extruder_accel` | 500 | accel of background toolhead extruder moves |
 | `temp_tolerance` | 5 | heater "reached" tolerance (°C) |
 | `heat_timeout` | 300 | heater timeout (s) |
 
-| `idle_unload` | Unloading a parked head |
+| `idle_unload` | Unloading a parked toolhead |
 |---|---|
 | `retract` | heat it, then pull the filament out with the extruder and the lane motor |
-| `cut` | the head has a cutter. It cuts **before** it is parked (`leave_gcode`), and is then unloaded cold. Without that cut, the new lane only waits before the head, and the change is done when the head is picked up |
-| `none` | never unload it while it is parked. The change is done when the head is picked up |
+| `cut` | the toolhead has a cutter. It cuts **before** it is parked (`leave_gcode`), and is then unloaded cold. Without that cut, the new lane only waits before the toolhead, and the change is done when the toolhead is picked up |
+| `none` | never unload it while it is parked. The change is done when the toolhead is picked up |
 
 ## [parallel_lane NAME]
 
 | Option | Default | Description |
 |---|---|---|
 | `head` | required | `parallel_head` name |
-| `tools` | – | comma list of slicer tools served by this lane |
+| `tools` | – | T numbers of the slicer that this lane prints, comma separated |
 | `driver` | stepper | `stepper`, `lease`, `afc`, `happy_hare`, `u1_feeder` |
 | `material` | – | filament type, if neither the slicer nor AFC / Happy Hare tells it |
-| `stage_only` | AFC, Happy Hare: set by `tool_changes`, others: False | only stage this lane, never load a head with it |
+| `stage_only` | AFC, Happy Hare: set by `tool_changes`, others: False | only stage this lane, never load a toolhead with it |
 | `speed` / `accel` | 60 / 600 | lane move speed / accel |
 | `seek_speed` / `seek_window` | 10 / 40 | slow sensor approach |
 | `load_seek_speed` | `seek_speed` | slow approach to the toolhead sensor |
 | `seek_extra` | 60 | extra travel allowed past the nominal distance when seeking |
 | `gate_sensor` | – | filament present at the lane gate |
 | `staged_sensor` | – | sensor at the staging point (before the merge) |
-| `toolhead_sensor` | head's | override the head's toolhead sensor |
+| `toolhead_sensor` | the toolhead's | another filament sensor than the one of the toolhead |
 | `staged_distance` | 500 | rest position → staged (seek max or blind distance) |
 | `staged_offset` | 0 | stop this far past (+) / before (−) the staged sensor |
 | `load_distance` | 100 | staged → toolhead sensor |
 | `toolhead_offset` | 0 | continue this far past the toolhead sensor |
 | `park_extra` | 0 | extra retract when parking |
 | `retries` / `retry_backoff` | 2 / 20 | staging retries and back-off distance |
-| `sync_when_loaded` | False | sync a `stepper` lane to its head extruder while that head prints |
+| `sync_when_loaded` | False | sync a `stepper` lane to its toolhead extruder while that toolhead prints |
 | `release_when_loaded` | True | motor off after loading, so the extruder can pull the filament freely |
 | `initial_state` | parked | `empty` / `parked` / `staged` / `loaded` at startup, if no state was saved |
-| `on_loaded_gcode` | – | runs (queued) when a background op loaded this lane into its head. Params: `LANE`, `HEAD`, `EXTRUDER`, `STATE`, `AFC_LANE`, `HH_GATE` |
-| `on_unloaded_gcode` | – | runs (queued) when a background op removed it from its head |
+| `on_loaded_gcode` | – | runs (queued) when a background op loaded this lane into its toolhead. Params: `LANE`, `HEAD`, `EXTRUDER`, `STATE`, `AFC_LANE`, `HH_GATE` |
+| `on_unloaded_gcode` | – | runs (queued) when a background op removed it from its toolhead |
 
 Driver-specific options:
 
@@ -151,7 +151,7 @@ Driver-specific options:
 ## [parallel_material NAME]
 
 Values for one filament type. Every option is optional. Missing values come
-from `[parallel_material default]`, then from the head. What they do and
+from `[parallel_material default]`, then from the toolhead. What they do and
 when to change them: [Materials](Parallel_Materials.md#options).
 
 `aliases`, `print_temp`, `load_temp`, `unload_temp`, `standby_temp`,

@@ -6,7 +6,7 @@ a pencil.
 | File | What it is |
 |---|---|
 | `parallel.cfg` ✏️ | Main file. Pick **one** lane layout here |
-| `user/variables.cfg` ✏️ | When and how tools are preloaded, purge, tip shaping, waiting |
+| `user/variables.cfg` ✏️ | When and how lanes are preloaded, purge, tip shaping, waiting |
 | `user/materials.cfg` ✏️ | Per filament type: temperatures, preheat time, distances, speeds, purge length |
 | `user/hooks.cfg` ✏️ | Your own G-Code before / after a swap, for the purge and for your filament cutter |
 | `lanes/*.cfg` ✏️ | Motors, sensors and distances of your MMU. Only the layout you picked |
@@ -20,11 +20,11 @@ a pencil.
 
 | File | For |
 |---|---|
-| `lanes/u1-steppers.cfg` | Own lane motors, two per head |
-| `lanes/u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per head |
+| `lanes/u1-steppers.cfg` | Own lane motors, two per toolhead |
+| `lanes/u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per toolhead |
 | `lanes/u1-afc.cfg` | AFC-Klipper-Add-On (Box Turtle and others) |
 | `lanes/u1-happy-hare.cfg` | Happy Hare, one gear motor per gate (experimental) |
-| `lanes/u1-emu.cfg` | One MMU with Happy Hare (EMU) on head 1, one spool on each other head (experimental) |
+| `lanes/u1-emu.cfg` | One MMU with Happy Hare (EMU) on toolhead 1, one spool on each other toolhead (experimental) |
 
 ## Install on a Snapmaker U1 (extended firmware)
 
@@ -44,7 +44,7 @@ Then edit the files in Fluidd or Mainsail, restart Klipper and run
 
 ## Tune a preload
 
-1. Head parked, filament ready: `PARALLEL_TEST_PREPARE T=4 MATERIAL=PETG TEMP=245`
+1. Toolhead parked, filament ready: `PARALLEL_TEST_PREPARE T=4 MATERIAL=PETG TEMP=245`
 2. Change a value without a restart: `PARALLEL_TUNE MATERIAL=PETG LOAD_TEMP=235 GRIP_DISTANCE=25`
 3. Try again. When it is good, copy the values into `user/materials.cfg`.
 

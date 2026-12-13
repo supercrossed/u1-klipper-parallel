@@ -13,7 +13,7 @@ MANUAL_STEPPER STEPPER=my_axis BG=1 MOVE=120 SPEED=50   ; works mid-print
 
 You can use it for anything: a camera slider, a brush, a spool holder, an
 extra axis. It also works with an MMU: the next filament is loaded into a
-parked toolhead while another one prints, so a colour change is only a head
+parked toolhead while another one prints, so a colour change is only a toolhead
 swap. That setup, on the **Snapmaker U1** with AFC, Happy Hare or your own
 lane motors, is the worked example in this repository.
 
@@ -23,18 +23,19 @@ lane motors, is the worked example in this repository.
 ## About: what happens during a print
 
 Example: toolhead 0 has one spool. Toolhead 1 has a 4 lane MMU (EMU) and a
-filament cutter. The slicer's file tells the printer the order of all tools.
+filament cutter. The slicer's file tells the printer the order of all
+filaments.
 
 | | Toolhead 0 | Toolhead 1 | MMU |
 |---|---|---|---|
-| **1. Preload** | prints | parked. Heats up, takes lane 3 into its gears, cools down a bit so it does not ooze | feeds lane 3 to the head |
+| **1. Preload** | prints | parked. Heats up, takes lane 3 into its gears, cools down a bit so it does not ooze | feeds lane 3 to the toolhead |
 | **2. Shortly before the change** | prints | heats up to the print temperature | |
 | **3. Change** | parks | is picked up, purges, prints | |
 | **4. Lane 3 is done** | | cuts the filament, because it needs another lane next time, and parks | |
-| **5. Next tool** | is picked up, prints | parked. The cut filament is pulled out | pulls lane 3 back, then feeds the next lane |
+| **5. Next filament** | is picked up, prints | parked. The cut filament is pulled out | pulls lane 3 back, then feeds the next lane |
 
 Then it starts again at step 1. Steps 1, 2 and 5 run **while the other
-toolhead prints**. The print only waits for the cut, the head swap and the
+toolhead prints**. The print only waits for the cut, the toolhead swap and the
 purge, not for unloading and loading.
 
 * Without a cutter, the parked toolhead heats up and pulls the filament out
@@ -57,7 +58,7 @@ Try it with the [multicolour cube](docs/Parallel_Test_Cube.md).
 | Turn the extruder of a parked toolhead | `BG_EXTRUDER_MOVE` | [Move a motor mid-print](docs/Parallel_Motion.md) |
 | Preload filament into a parked toolhead | `[parallel_lane]` and the config folder | [U1 setup](docs/Parallel_U1_Setup.md) |
 | Set temperatures and timing per filament | `[parallel_material]` | [Materials and preload](docs/Parallel_Materials.md) |
-| Cut the filament before a head is parked, and let the MMU load the next one | `idle_unload: cut` | [One MMU on one head](docs/Parallel_AFC_HappyHare.md#one-mmu-on-one-head-with-a-filament-cutter) |
+| Cut the filament before a toolhead is parked, and let the MMU load the next one | `idle_unload: cut` | [One MMU on one toolhead](docs/Parallel_AFC_HappyHare.md#one-mmu-on-one-toolhead-with-a-filament-cutter) |
 | Combine it with AFC or Happy Hare | `driver: afc` / `driver: happy_hare` | [AFC and Happy Hare](docs/Parallel_AFC_HappyHare.md) |
 
 ## Start here
@@ -98,12 +99,14 @@ Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
 ## Documentation
 
 * [Move a motor mid-print](docs/Parallel_Motion.md)
-* [Snapmaker U1 setup: firmware, Klipper config, first start](docs/Parallel_U1_Setup.md)
+* [Snapmaker U1 setup: firmware, Klipper config, first
+  start](docs/Parallel_U1_Setup.md)
 * [OrcaSlicer settings and machine G-code](docs/Parallel_Slicer.md)
 * [Materials, preheating and tuning a preload](docs/Parallel_Materials.md)
 * [AFC and Happy Hare: which files to change](docs/Parallel_AFC_HappyHare.md)
 * [Test print: multicolour cube](docs/Parallel_Test_Cube.md)
-* [Commands](docs/Parallel_Commands.md) and [config options](docs/Parallel_Config_Reference.md)
+* [Commands](docs/Parallel_Commands.md) and [config
+  options](docs/Parallel_Config_Reference.md)
 * [How it works](docs/Parallel_Operations.md)
 * [Test plan for real hardware](docs/Parallel_Testing.md)
 
@@ -119,8 +122,8 @@ python3 test/parallel/run_happy_hare_test.py <Happy Hare folder>   # with the re
 ## Where the code comes from
 
 A fork of [Snapmaker/u1-klipper](https://github.com/Snapmaker/u1-klipper)
-2.1.0 with the Klipper patches of the
-[SnapmakerU1 Extended Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware).
+2.1.0 with the Klipper patches of the [SnapmakerU1 Extended
+Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware).
 Klipper Parallel only adds files. The original Snapmaker README is
 [README.U1-klipper.md](README.U1-klipper.md).
 

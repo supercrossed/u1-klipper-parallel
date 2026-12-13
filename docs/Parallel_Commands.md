@@ -22,23 +22,23 @@ See [Move a motor mid-print](Parallel_Motion.md) for examples.
 | `BG_STEPPER STEPPER=<name> GCODE_AXIS=<letter> [LIMIT_VELOCITY=] [LIMIT_ACCEL=]` | follow print moves as an extra letter in `G1`. `GCODE_AXIS=` ends it |
 | `BG_STEPPER STEPPER=<name> SYNC_EXTRUDER=<extruder>` | turn together with an extruder. `SYNC_EXTRUDER=` ends it. **Stops the print for a moment** |
 | `BG_STEPPER_WAIT STEPPER=<name> [TIMEOUT=]` | wait until this motor stands still |
-| `BG_EXTRUDER_MOVE EXTRUDER=<name> DISTANCE=<mm> [SPEED=5] [ACCEL=500] [ALLOW_COLD=0] [WAIT=0]` | move the extruder of a parked head |
+| `BG_EXTRUDER_MOVE EXTRUDER=<name> DISTANCE=<mm> [SPEED=5] [ACCEL=500] [ALLOW_COLD=0] [WAIT=0]` | move the extruder of a parked toolhead |
 | `PARALLEL_MOTION_STATUS` | state of every background motor |
 | `QUERY_PARALLEL_SENSOR SENSOR=<name>` | state of a `[parallel_sensor]` |
 
-## Change and preload tools
+## Change and preload filaments
 
 | Command | What it does |
 |---|---|
-| `PARALLEL_TOOL_CHANGE T=<tool>` | change to this tool, see [How it works](Parallel_Operations.md#preloading-parallel_lanes) |
-| `PARALLEL_PREPARE T=<tool> [NOW=0] [WAIT=0] [TIMEOUT=]` | prepare a tool. With `preload_lead_time` it waits for the right moment, `NOW=1` starts at once. Other name: `PRELOAD_TOOL` |
+| `PARALLEL_TOOL_CHANGE T=<number>` | change to this filament (lane and toolhead), see [How it works](Parallel_Operations.md#preloading-parallel_lanes) |
+| `PARALLEL_PREPARE T=<number> [NOW=0] [WAIT=0] [TIMEOUT=]` | preload the lane of this T number. With `preload_lead_time` it waits for the right moment, `NOW=1` starts at once. Other name: `PRELOAD_TOOL` |
 | `PARALLEL_SET_SEQUENCE SEQ=<0,4,1,...> [PREPARE=1]` | all tool changes of the print. The slicer script writes it |
-| `PARALLEL_CUT` | cut the filament in the active head now (runs `leave_gcode`). The head can then be unloaded cold while it is parked. Normally this happens by itself, see `idle_unload: cut` |
+| `PARALLEL_CUT` | cut the filament in the active toolhead now (runs `leave_gcode`). The toolhead can then be unloaded cold while it is parked. Normally this happens by itself, see `idle_unload: cut` |
 | `PARALLEL_SYNC_MMU` | tell AFC / Happy Hare what is loaded. The print end and cancel macros call it |
-| `PARALLEL_WAIT [T=\|LANE=\|HEAD=] [TIMEOUT=]` | wait for one tool, lane or head, or for all |
+| `PARALLEL_WAIT [T=\|LANE=\|HEAD=] [TIMEOUT=]` | wait for one T number, lane or toolhead, or for all |
 | `PARALLEL_CANCEL` | stop all lanes and forget the plan |
 | `PARALLEL_CANCEL PLAN=1` | only forget the plan, running work is finished |
-| `PARALLEL_STATUS` | heads, lanes, tools, plan, number of fast changes. `(cut)` behind a lane: its filament is cut and can be pulled out cold |
+| `PARALLEL_STATUS` | toolheads, lanes, T numbers, plan, number of fast changes. `(cut)` behind a lane: its filament is cut and can be pulled out cold |
 
 ## Materials and temperatures
 
@@ -46,11 +46,11 @@ See [Materials](Parallel_Materials.md).
 
 | Command | What it does |
 |---|---|
-| `PARALLEL_SET_MATERIAL T=<tool> [MATERIAL=<type>] [TEMP=<°C>] [STANDBY=<°C>]` | tell what is printed with a tool. The slicer script writes it |
-| `PARALLEL_TOOL_ETA T=<tool> ETA=<s>` | this tool is needed in about so many seconds. The slicer script writes it |
-| `PARALLEL_PREHEAT T=<tool> [TEMP=<°C>]` | heat the parked head of a tool now |
+| `PARALLEL_SET_MATERIAL T=<number> [MATERIAL=<type>] [TEMP=<°C>] [STANDBY=<°C>]` | tell which filament a T number is. The slicer script writes it |
+| `PARALLEL_TOOL_ETA T=<number> ETA=<s>` | this filament is needed in about so many seconds. The slicer script writes it |
+| `PARALLEL_PREHEAT T=<number> [TEMP=<°C>]` | heat the parked toolhead of this filament now |
 | `PARALLEL_TUNE MATERIAL=<type> [<OPTION>=<value> ...]` | show or change the values of a material until the next restart |
-| `PARALLEL_TEST_PREPARE T=<tool> [MATERIAL=<type>] [TEMP=<°C>]` | macro: preload one tool and wait, for tuning |
+| `PARALLEL_TEST_PREPARE T=<number> [MATERIAL=<type>] [TEMP=<°C>]` | macro: preload one filament and wait, for tuning |
 
 ## Single lanes
 
@@ -59,15 +59,15 @@ See [Materials](Parallel_Materials.md).
 | `PARALLEL_LANE_STAGE LANE=<lane> [WAIT=0]` | bring the filament to the staging point |
 | `PARALLEL_LANE_PARK LANE=<lane> [WAIT=0]` | bring it back |
 | `PARALLEL_UNSTAGE_ALL [WAIT=1]` | bring every staged lane back |
-| `PARALLEL_HEAD_PREPARE HEAD=<head> LANE=<lane> [WAIT=0]` | load this lane into a parked head |
+| `PARALLEL_HEAD_PREPARE HEAD=<toolhead> LANE=<lane> [WAIT=0]` | load this lane into a parked toolhead |
 | `PARALLEL_LANE_SET LANE=<lane> STATE=<state> [TRAVEL=<mm>]` | tell where the filament is: `empty`, `parked`, `staged`, `loaded`, `error`. Nothing moves. `TRAVEL`: how far a staged filament is from its rest position |
-| `PARALLEL_MAP T=<tool> LANE=<lane>` | use another lane for a tool until the restart |
+| `PARALLEL_MAP T=<number> LANE=<lane>` | use another lane for a T number until the restart |
 | `PARALLEL_MAP RESET=1` | back to the config |
 
 ## Values for macros and Moonraker
 
 | Object | Values |
 |---|---|
-| `printer.parallel_lanes` | `lanes`, `heads`, `tools` (`material`, `temp`, `eta` per tool), `tool_map`, `current_tool`, `sequence`, `sequence_index`, `next_tools`, `changes_fast`, `changes_inline`, `ops_completed`, `ops_failed`, `last_error` |
+| `printer.parallel_lanes` | `lanes`, `heads`, `tools` (`material`, `temp`, `eta` per T number), `tool_map`, `current_tool`, `sequence`, `sequence_index`, `next_tools`, `changes_fast`, `changes_inline`, `ops_completed`, `ops_failed`, `last_error` |
 | `printer["background_stepper <name>"]` | `position`, `velocity`, `target`, `busy`, `queued`, `last_result`, `locked`, `moves`, `retargets`, `gcode_axis`, `axis_carry`, `synced_extruder` |
 | `printer["parallel_sensor <name>"]` | `triggered`, `changes` |

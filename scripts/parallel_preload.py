@@ -403,13 +403,13 @@ def plan_insertions(scan_res, args, layout):
             elif head_lane.get(head) != lane:
                 inline += 1
             head_lane[head] = lane
-        report.append("tool changes: %d (fast head swaps: %d, same-head lane"
-                      " swaps: %d, unmapped: %d)"
+        report.append("tool changes: %d (fast toolhead swaps: %d, lane"
+                      " changes on the same toolhead: %d, unmapped: %d)"
                       % (len(changes), fast, inline, unknown))
         if inline:
-            report.append("tip: same-head lane swaps need an inline"
-                          " unload/load; place colours used back-to-back"
-                          " on different heads to avoid them")
+            report.append("tip: a lane change on the same toolhead stops the"
+                          " print for unloading and loading; put colours"
+                          " that follow each other on different toolheads")
     else:
         report.append("tool changes: %d, estimated print time %.1f min"
                       % (len(changes), scan_res['total_time'] / 60.))
@@ -569,7 +569,7 @@ def process(path, args, out_path=None):
 
 def build_parser():
     p = argparse.ArgumentParser(
-        description="Insert background tool preparation commands")
+        description="Insert commands that preload the next lanes")
     p.add_argument('input', nargs='?', help="G-Code file (edited in place)")
     p.add_argument('-o', '--output', help="write to this file instead")
     p.add_argument('--mode', choices=('prepare', 'sequence', 'none'),
@@ -578,7 +578,7 @@ def build_parser():
                    " sequence: only PARALLEL_SET_SEQUENCE (firmware"
                    " auto_prepare does the rest); none: no insertions")
     p.add_argument('--lookahead', type=int, default=1,
-                   help="prepare the next N distinct tools after each change")
+                   help="prepare the next N distinct lanes after each change")
     p.add_argument('--lead-time', type=float, default=0.,
                    help="insert PARALLEL_PREPARE this many seconds before"
                    " the change instead of right after the previous one")
@@ -591,7 +591,7 @@ def build_parser():
                    help="do not insert PARALLEL_TOOL_ETA time hints"
                    " (needed for preheat_time and preload_lead_time)")
     p.add_argument('--printer-cfg', help="printer.cfg (or include) with"
-                   " [parallel_lane] sections for reports/head awareness")
+                   " [parallel_lane] sections for the report and --lookahead")
     p.add_argument('--accel', type=float, default=5000.,
                    help="acceleration used for time estimates")
     p.add_argument('--max-velocity', type=float, default=500.)

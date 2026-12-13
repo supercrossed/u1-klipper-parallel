@@ -300,6 +300,13 @@ class AfcTest(unittest.TestCase):
         self.assertTrue(fw['l2'].tool_loaded)
         self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'l2')
         self.assertGreater(fw['afc'].saves, 0)
+        # Unloaded with AFC: no PARALLEL_LANE_SET needed
+        def unload(p):
+            fw['l2'].tool_loaded = False
+            sim.sleep(p, 2.5)
+        sim.run(printer, unload)
+        self.assertEqual(mgr.lanes['l2'].state, pl.LANE_PARKED)
+        self.assertIsNone(mgr.heads['extruder1'].loaded_lane)
 
 ######################################################################
 # Happy Hare
@@ -567,6 +574,36 @@ class HappyHareParkedHeadTest(unittest.TestCase):
         sim.run(printer, main)
         self.assertEqual(mgr.ops_failed, 0, mgr.last_error)
         self.assertEqual(mgr.changes_inline, 0)
+    def test_unload_and_load_with_happy_hare(self):
+        # MMU_UNLOAD / MMU_LOAD between prints: no PARALLEL_LANE_SET needed
+        printer, mgr, path, mmu = self.build()
+        head = mgr.heads['extruder1']
+        def main(p):
+            mgr.set_sequence([1, 0, 3, 0])
+            for tool in (1, 0):
+                mgr.change_tool(tool)
+            head.op.wait()
+            sim.sleep(p, 5.)
+            # Parked: Happy Hare was told "unloaded", the lane stays loaded
+            self.assertEqual(mmu.filament_pos, 0)
+            self.assertEqual(head.loaded_lane.name, 'g2')
+            mgr.change_tool(3)
+            sim.sleep(p, 2.5)
+            self.assertEqual(head.loaded_lane.name, 'g2')
+            head.cut = True
+            mmu.filament_pos = 5            # unloading, or it is not sure
+            sim.sleep(p, 2.5)
+            self.assertEqual(head.loaded_lane.name, 'g2')
+            mmu.filament_pos = 0
+            sim.sleep(p, 2.5)
+            self.assertIsNone(head.loaded_lane)
+            self.assertEqual(mgr.lanes['g2'].state, pl.LANE_PARKED)
+            mmu.gate_selected, mmu.filament_pos = 1, 10
+            sim.sleep(p, 2.5)
+            self.assertEqual(head.loaded_lane.name, 'g1')
+            self.assertFalse(head.cut)      # the new filament is not cut
+            self.assertFalse(head.needs_prime)
+        sim.run(printer, main)
     def test_cube(self):
         # The test print of docs/Parallel_Test_Cube.md: bands of head 0
         # between bands of the four lanes of head 1

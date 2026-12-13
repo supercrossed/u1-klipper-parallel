@@ -43,7 +43,7 @@ class InterlockTest(unittest.TestCase):
         # Something outside the lane manager (a plain T1, a macro)
         # activates the head that is being prepared
         for phase in ('extruder retract', 'retract to staged', 'park',
-                      'stage', 'load to head', 'grip'):
+                      'stage', 'load to toolhead', 'grip'):
             printer, mgr, path, bgs = two_heads()
             def main(p):
                 op = mgr.prepare(3)
@@ -331,7 +331,7 @@ class PositionTest(unittest.TestCase):
 
 class CancelTest(unittest.TestCase):
     def test_cancel(self):
-        for phase in ('extruder retract', 'stage', 'load to head'):
+        for phase in ('extruder retract', 'stage', 'load to toolhead'):
             printer, mgr, path, bgs = two_heads()
             def main(p):
                 op = mgr.prepare(3)
