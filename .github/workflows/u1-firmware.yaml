@@ -106,6 +106,8 @@ jobs:
     - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
       with:
+        # Not the .dockerbuild records, they can not be downloaded
+        pattern: U1_extended*
         path: images
         merge-multiple: true
     - uses: ncipollo/release-action@v1
