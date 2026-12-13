@@ -9,10 +9,31 @@
 # numbering differs from a real build - use the result for tests only.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import glob, json, os, re, sys
+import glob, json, os, re, signal, subprocess, sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 PORTS = 'ABCDEFGH JKL'
+
+def run_klippy(cmd, log, timeout=120):
+    """Run klippy to its end.  If it hangs: show the stack of every thread
+    and the log."""
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT,
+                            env=dict(os.environ, PYTHONFAULTHANDLER='1'))
+    try:
+        out, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if os.name == 'posix':
+            proc.send_signal(signal.SIGABRT)
+        else:
+            proc.kill()
+        out, _ = proc.communicate()
+        sys.stdout.write(out.decode('utf-8', 'replace')[-6000:])
+        if os.path.exists(log):
+            with open(log, encoding='utf-8', errors='replace') as f:
+                sys.stdout.write("\n== %s\n%s\n" % (log, f.read()[-6000:]))
+        raise SystemExit("klippy did not end after %d seconds" % (timeout,))
+    return subprocess.CompletedProcess(cmd, proc.returncode, out)
 
 def strings(text):
     return ''.join(re.findall(r'"([^"]*)"', text))

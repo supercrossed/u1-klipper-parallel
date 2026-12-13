@@ -11,7 +11,7 @@
 # current checkout of Klipper3d/klipper (the U1 layouts need a U1).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+import argparse, glob, json, os, re, shutil, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 CONFIG = os.path.join(ROOT, 'config', 'parallel')
@@ -238,8 +238,7 @@ class Tester(object):
             '-d', self.dict]
         for mcu in mcus:
             cmd += ['-d', '%s=%s' % (mcu, self.dict)]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, timeout=120)
+        res = make_test_dict.run_klippy(cmd, log)
         text = ''
         if os.path.exists(log):
             with open(log, encoding='utf-8', errors='replace') as f:

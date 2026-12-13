@@ -12,7 +12,7 @@
 # Y, Z and E.  "identical" means: not a single step moved in time.
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, collections, glob, json, os, re, shutil, subprocess, sys
+import argparse, collections, glob, json, os, re, shutil, sys
 import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
@@ -114,8 +114,7 @@ class Runner(object):
             os.path.join(self.klippy, 'klippy.py'),
             os.path.join(self.cfgdir, cfg), '-i', gcode, '-o', out,
             '-d', self.dict, '-l', log]
-        res = subprocess.run(cmd, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, timeout=120)
+        res = make_test_dict.run_klippy(cmd, log)
         text = ''
         if os.path.exists(log):
             with open(log, encoding='utf-8', errors='replace') as f:
