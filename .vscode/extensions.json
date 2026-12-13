@@ -2,7 +2,6 @@
     "recommendations": [
         "ms-python.python",
         "ms-vscode.cpptools",
-        "platformio.platformio-ide",
         "ms-vscode-remote.remote-wsl",
         "yzhang.markdown-all-in-one"
     ]

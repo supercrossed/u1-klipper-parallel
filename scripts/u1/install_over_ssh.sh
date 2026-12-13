@@ -18,7 +18,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 mkdir -p "$TMP/extras" "$TMP/config" "$TMP/docs"
 cp "$SRC"/klippy/extras/parallel_*.py "$SRC/klippy/extras/background_stepper.py" \
-    "$SRC/klippy/extras/lane_coprocessor.py" "$TMP/extras/"
+    "$TMP/extras/"
 cp "$SRC/scripts/parallel_preload.py" "$TMP/"
 cp -r "$SRC/config/parallel" "$TMP/config/"
 cp "$SRC"/docs/Parallel_*.md "$TMP/docs/"

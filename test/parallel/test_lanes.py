@@ -563,7 +563,7 @@ class StateFileTest(unittest.TestCase):
 
 class MotorErrorTest(unittest.TestCase):
     def test_controller_error_fails_the_operation(self):
-        # A lane coprocessor that disconnects reports result 'error'
+        # A motor that reports the result 'error'
         printer, mgr, path, bgs = two_heads()
         lane = mgr.lanes['b1']
         lane.motor.seek = lambda *a, **k: pl._DoneRequest('error')

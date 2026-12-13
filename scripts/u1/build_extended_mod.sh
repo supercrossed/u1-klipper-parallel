@@ -26,8 +26,7 @@ install -d "$R/home/lava/klipper/klippy/extras" "$R/home/lava/klipper/scripts" \
     "$R/home/lava/moonraker/moonraker/components" \
     "$R/usr/local/share/klipper-parallel/config" \
     "$R/usr/local/share/klipper-parallel/docs" "$DST/scripts"
-MODULES=$(cd "$SRC/klippy/extras" && ls parallel_*.py background_stepper.py \
-    lane_coprocessor.py)
+MODULES=$(cd "$SRC/klippy/extras" && ls parallel_*.py background_stepper.py)
 for f in $MODULES; do
     install -m 644 "$SRC/klippy/extras/$f" "$R/home/lava/klipper/klippy/extras/"
 done
@@ -52,7 +51,7 @@ fi
 LAVA_UID=1000
 LAVA_GID=1000
 for f in "$ROOTFS_DIR"/home/lava/klipper/klippy/extras/parallel_*.py \
-         "$ROOTFS_DIR"/home/lava/klipper/klippy/extras/{background_stepper,lane_coprocessor}.py \
+         "$ROOTFS_DIR"/home/lava/klipper/klippy/extras/background_stepper.py \
          "$ROOTFS_DIR"/home/lava/klipper/scripts/parallel_preload.py \
          "$ROOTFS_DIR"/home/lava/moonraker/moonraker/components/parallel_preload.py; do
   chown "$LAVA_UID:$LAVA_GID" "$f"

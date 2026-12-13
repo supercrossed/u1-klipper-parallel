@@ -2,6 +2,7 @@ name: Klipper Parallel tests
 
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -13,37 +14,25 @@ jobs:
     - name: Install toolchains
       run: |
         sudo apt-get update -qq
-        sudo apt-get install -y -qq gcc-avr avr-libc binutils-avr build-essential python3-cffi python3-greenlet python3-jinja2 python3-markupsafe
-    - name: Planner / engine / lane manager simulation tests
-      run: python3 test/parallel/test_parallel.py
-    - name: Post-processor smoke test
-      run: python3 test/parallel/test_postprocess.py
-    - name: Coprocessor firmware core tests
-      run: make -C firmware/lane_coprocessor/test_host test
+        sudo apt-get install -y -qq gcc-avr avr-libc binutils-avr build-essential python3-cffi python3-greenlet python3-jinja2 python3-markupsafe python3-numpy python3-serial
+    - name: Simulation and unit tests
+      run: |
+        for t in test/parallel/test_*.py; do
+          echo "== $t"
+          python3 "$t"
+        done
     - name: Build atmega2560 dictionary for batch tests
       run: |
         cp test/configs/atmega2560.config .config
         make olddefconfig
         make -j4
         cp out/klipper.dict /tmp/atmega2560.dict
-    - name: Batch flush-identity tests
-      run: test/parallel/run_batch_tests.sh /tmp/atmega2560.dict
-
-  coprocessor-firmware:
-    runs-on: ubuntu-24.04
-    strategy:
-      matrix:
-        env: [esp32dev, esp32-s3, rpipico]
-    steps:
-    - uses: actions/checkout@v4
-    - uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
-    - run: pip install platformio
-    - name: Build ${{ matrix.env }}
-      working-directory: firmware/lane_coprocessor
-      run: pio run -e ${{ matrix.env }}
-    - uses: actions/upload-artifact@v4
-      with:
-        name: lane-coprocessor-${{ matrix.env }}
-        path: firmware/lane_coprocessor/.pio/build/${{ matrix.env }}/firmware.*
+    - name: Print is identical with background motion
+      run: python3 test/parallel/run_batch_tests.py --dict /tmp/atmega2560.dict
+    - name: Example configurations
+      run: python3 test/parallel/run_config_tests.py --dict /tmp/atmega2560.dict
+    - name: Extended firmware mod
+      run: |
+        mkdir /tmp/ext
+        bash scripts/u1/build_extended_mod.sh /tmp/ext
+        python3 -m compileall -q /tmp/ext

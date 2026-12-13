@@ -1,13 +1,6 @@
+# Upstream website build, only started by hand in this fork
 name: klipper3d deploy
-on:
-  schedule:
-    - cron: "0 0 * * *"
-  push:
-    branches:
-      - master
-    paths:
-      - docs/**
-      - .github/workflows/klipper3d-deploy.yaml
+on: workflow_dispatch
 jobs:
   deploy:
     runs-on: ubuntu-latest

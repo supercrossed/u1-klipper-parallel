@@ -1,0 +1,11 @@
+# Files that run on the printer or in CI need LF line ends, also in a
+# Windows checkout.  Upstream files are left alone.
+*.sh text eol=lf
+/config/parallel/** text eol=lf
+/docs/Parallel_*.md text eol=lf
+/klippy/extras/parallel_*.py text eol=lf
+/klippy/extras/background_stepper.py text eol=lf
+/scripts/parallel_preload.py text eol=lf
+/test/parallel/** text eol=lf
+/wiki/** text eol=lf
+/.github/workflows/*.yaml text eol=lf

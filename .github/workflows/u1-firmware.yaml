@@ -1,22 +1,34 @@
-# Build a flashable Snapmaker U1 firmware image:
+# Build flashable Snapmaker U1 firmware images:
 #   paxx12 SnapmakerU1-Extended-Firmware + Klipper Parallel mod
-name: U1 firmware (extended + Klipper Parallel)
+#   the same with the AFC-Klipper-Add-On
+#
+# Start it by hand (Actions > U1 firmware > Run workflow) or push a tag
+# like "parallel-v1.0", which also creates a release with the images.
+name: U1 firmware
 
 on:
   workflow_dispatch:
     inputs:
       extended_ref:
-        description: "SnapmakerU1-Extended-Firmware ref (branch/tag/sha)"
+        description: "SnapmakerU1-Extended-Firmware branch, tag or commit"
         default: "9ebad4a"
   push:
-    tags: ['v*']
+    tags: ['parallel-v*']
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
     runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - profile: extended-supercrossed
+          name: U1_extended-parallel
+        - profile: extended-afc-supercrossed
+          name: U1_extended-afc-parallel
     steps:
     - name: Checkout Klipper Parallel
       uses: actions/checkout@v4
@@ -34,7 +46,7 @@ jobs:
         submodules: recursive
 
     - name: Generate the Klipper Parallel mod
-      run: parallel/scripts/u1/build_extended_mod.sh ext supercrossed
+      run: bash parallel/scripts/u1/build_extended_mod.sh ext supercrossed
 
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
@@ -52,7 +64,10 @@ jobs:
       working-directory: ext
       run: |
         cat vars.mk >> "$GITHUB_ENV"
-        echo "PARALLEL_VERSION=$(git -C ../parallel describe --always --tags)" >> "$GITHUB_ENV"
+        VERSION=$(git -C ../parallel describe --always --tags)
+        echo "GIT_VERSION=$VERSION" >> "$GITHUB_ENV"
+        source <(grep '^FIRMWARE_VERSION=' vars.mk)
+        echo "IMAGE=${{ matrix.name }}_${FIRMWARE_VERSION}_${VERSION}_upgrade.bin" >> "$GITHUB_ENV"
 
     - name: Restore stock firmware cache
       uses: actions/cache@v4
@@ -64,30 +79,38 @@ jobs:
       working-directory: ext
       run: ./dev.sh make firmware
 
-    - name: Build extended + Klipper Parallel image
+    # dev.sh only mounts the extended firmware folder: the image has to be
+    # written into it
+    - name: Build the image
       working-directory: ext
-      env:
-        GIT_VERSION: parallel-${{ env.PARALLEL_VERSION }}
-      run: |
-        ./dev.sh make build PROFILE=extended-supercrossed \
-          OUTPUT_FILE=../U1_extended-parallel_${{ env.FIRMWARE_VERSION }}_${{ env.PARALLEL_VERSION }}_upgrade.bin
+      run: ./dev.sh make build PROFILE=${{ matrix.profile }} OUTPUT_FILE=$IMAGE
 
-    - name: Checksums
-      run: sha256sum U1_*_upgrade.bin | tee SHA256SUMS.txt
+    - name: Checksum
+      working-directory: ext
+      run: sha256sum "$IMAGE" | sudo tee "$IMAGE.sha256"
 
     - name: Upload artifact
       uses: actions/upload-artifact@v4
       with:
-        name: U1-extended-parallel-firmware
-        path: |
-          U1_*_upgrade.bin
-          SHA256SUMS.txt
+        name: ${{ matrix.name }}
+        path: ext/${{ matrix.name }}_*
+        if-no-files-found: error
 
-    - name: Release (tags only)
-      if: startsWith(github.ref, 'refs/tags/v')
-      uses: ncipollo/release-action@v1
+  release:
+    if: startsWith(github.ref, 'refs/tags/parallel-v')
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/download-artifact@v4
       with:
-        artifacts: "U1_*_upgrade.bin,SHA256SUMS.txt"
-        bodyFile: parallel/docs/Parallel_Release_Notes.md
+        path: images
+        merge-multiple: true
+    - uses: ncipollo/release-action@v1
+      with:
+        artifacts: "images/*"
+        bodyFile: docs/Parallel_Release_Notes.md
         allowUpdates: true
         prerelease: true

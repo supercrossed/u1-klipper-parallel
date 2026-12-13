@@ -135,9 +135,6 @@ LAYOUTS = {
     'u1-afc': [loaded('lane1'), loaded('lane5')]
               + [l.replace('T=1', 'T=4') for l in CHANGE],
     'u1-happy-hare': [],
-    'u1-coprocessor': [loaded('b0'), loaded('b1')]
-                      + [l.replace('T=1', 'T=5').replace('T=0', 'T=4')
-                         for l in CHANGE],
 }
 
 class Tester(object):

@@ -2,61 +2,99 @@
     "version": "2.0.0",
     "tasks": [
         {
-            "label": "Parallel: simulation tests (planner + lanes)",
+            "label": "Parallel: planner and engine tests",
             "type": "shell",
             "command": "python3 test/parallel/test_parallel.py",
             "group": "test",
             "problemMatcher": [],
-            "detail": "Linux/WSL - uses the klippy reactor"
+            "detail": "Linux/WSL"
+        },
+        {
+            "label": "Parallel: lane manager tests",
+            "type": "shell",
+            "command": "python3 test/parallel/test_lanes.py",
+            "group": "test",
+            "problemMatcher": [],
+            "detail": "Linux/WSL"
+        },
+        {
+            "label": "Parallel: AFC / Happy Hare hook tests",
+            "type": "shell",
+            "command": "python3 test/parallel/test_compat.py",
+            "group": "test",
+            "problemMatcher": [],
+            "detail": "Linux/WSL"
+        },
+        {
+            "label": "Parallel: manual stepper tests",
+            "type": "shell",
+            "command": "python3 test/parallel/test_manual.py",
+            "group": "test",
+            "problemMatcher": [],
+            "detail": "Linux/WSL"
+        },
+        {
+            "label": "Parallel: material and preheat tests",
+            "type": "shell",
+            "command": "python3 test/parallel/test_material.py",
+            "group": "test",
+            "problemMatcher": [],
+            "detail": "Linux/WSL"
+        },
+        {
+            "label": "Parallel: print unchanged by background motion",
+            "type": "shell",
+            "command": "python3 test/parallel/run_batch_tests.py",
+            "group": "test",
+            "problemMatcher": [],
+            "detail": "Linux/WSL"
+        },
+        {
+            "label": "Parallel: load all example configs",
+            "type": "shell",
+            "command": "python3 test/parallel/run_config_tests.py",
+            "group": "test",
+            "problemMatcher": [],
+            "detail": "Linux/WSL"
         },
         {
             "label": "Parallel: post-processor tests",
             "type": "shell",
             "command": "python3 test/parallel/test_postprocess.py",
-            "windows": { "command": "python test/parallel/test_postprocess.py" },
+            "windows": {
+                "command": "python test/parallel/test_postprocess.py"
+            },
             "group": "test",
             "problemMatcher": []
-        },
-        {
-            "label": "Parallel: coprocessor firmware core tests",
-            "type": "shell",
-            "command": "make -C firmware/lane_coprocessor/test_host test",
-            "group": "test",
-            "problemMatcher": ["$gcc"],
-            "detail": "Linux/WSL with g++"
-        },
-        {
-            "label": "Parallel: batch step-stream tests",
-            "type": "shell",
-            "command": "cp test/configs/atmega2560.config .config && make olddefconfig && make -j4 && cp out/klipper.dict /tmp/atmega2560.dict && test/parallel/run_batch_tests.sh /tmp/atmega2560.dict",
-            "group": "test",
-            "problemMatcher": [],
-            "detail": "Linux/WSL with gcc-avr installed"
         },
         {
             "label": "Parallel: post-process a G-Code file",
             "type": "shell",
             "command": "python3 scripts/parallel_preload.py --replace-t --lookahead 2 \"${input:gcodeFile}\"",
-            "windows": { "command": "python scripts/parallel_preload.py --replace-t --lookahead 2 \"${input:gcodeFile}\"" },
+            "windows": {
+                "command": "python scripts/parallel_preload.py --replace-t --lookahead 2 \"${input:gcodeFile}\""
+            },
             "problemMatcher": []
         },
         {
             "label": "Parallel: build extended-firmware mod",
             "type": "shell",
-            "command": "scripts/u1/build_extended_mod.sh \"${input:extendedDir}\" supercrossed",
+            "command": "bash scripts/u1/build_extended_mod.sh \"${input:extendedDir}\" supercrossed",
             "problemMatcher": [],
             "detail": "Linux/WSL"
-        },
-        {
-            "label": "Parallel: build coprocessor firmware (PlatformIO)",
-            "type": "shell",
-            "command": "pio run -d firmware/lane_coprocessor -e ${input:pioEnv}",
-            "problemMatcher": []
         }
     ],
     "inputs": [
-        { "id": "gcodeFile", "type": "promptString", "description": "G-Code file to process" },
-        { "id": "extendedDir", "type": "promptString", "description": "Path to SnapmakerU1-Extended-Firmware checkout", "default": "../SnapmakerU1-Extended-Firmware" },
-        { "id": "pioEnv", "type": "pickString", "options": ["esp32dev", "esp32-s3", "rpipico"], "default": "esp32dev", "description": "PlatformIO environment" }
+        {
+            "id": "gcodeFile",
+            "type": "promptString",
+            "description": "G-Code file to process"
+        },
+        {
+            "id": "extendedDir",
+            "type": "promptString",
+            "description": "Path to SnapmakerU1-Extended-Firmware checkout",
+            "default": "../SnapmakerU1-Extended-Firmware"
+        }
     ]
 }

@@ -491,8 +491,7 @@ class ParallelLane(object):
         self.config_tools = list(self.tools)
         self.driver = config.getchoice('driver', {
             'stepper': 'stepper', 'lease': 'lease', 'afc': 'afc',
-            'happy_hare': 'happy_hare', 'coprocessor': 'coprocessor',
-            'u1_feeder': 'u1_feeder', 'remote': 'remote'}, 'stepper')
+            'happy_hare': 'happy_hare', 'u1_feeder': 'u1_feeder'}, 'stepper')
         self.speed = config.getfloat('speed', 60., above=0.)
         self.accel = config.getfloat('accel', 600., above=0.)
         self.seek_speed = config.getfloat('seek_speed', 10., above=0.)
@@ -569,9 +568,6 @@ class ParallelLane(object):
             o['mm_per_second'] = config.getfloat('mm_per_second', 30.,
                                                  above=0.)
             o['power'] = config.getfloat('power', 1.0, above=0., maxval=1.)
-        elif self.driver in ('coprocessor', 'remote'):
-            from . import lane_coprocessor
-            o.update(lane_coprocessor.read_lane_options(config, self.driver))
     def setup_motor(self):
         o = self.driver_opts
         if self.driver == 'stepper':
@@ -589,9 +585,6 @@ class ParallelLane(object):
             self.motor = U1FeederMotor(
                 self, 'filament_feed %s' % (o['feeder'],), o['channel'],
                 o['mm_per_second'], o['power'])
-        elif self.driver in ('coprocessor', 'remote'):
-            from . import lane_coprocessor
-            self.motor = lane_coprocessor.make_lane_motor(self, o)
     def get_sensor_for_toolhead(self):
         if self.toolhead_sensor is not None:
             return self.toolhead_sensor

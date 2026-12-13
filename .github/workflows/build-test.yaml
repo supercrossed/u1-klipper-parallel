@@ -1,6 +1,7 @@
-# Perform continuous integration tests on updates and pull requests
+# Upstream Klipper tests.  Only started by hand in this fork: they need a
+# retired runner image.  See parallel-tests.yaml
 name: Build test
-on: [push, pull_request]
+on: workflow_dispatch
 
 jobs:
   build:

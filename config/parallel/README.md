@@ -23,7 +23,6 @@ a pencil.
 | `lanes/u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per head |
 | `lanes/u1-afc.cfg` | AFC-Klipper-Add-On (Box Turtle and others) |
 | `lanes/u1-happy-hare.cfg` | Happy Hare, one gear motor per gate (experimental) |
-| `lanes/u1-coprocessor.cfg` | Lane motors on an ESP32 / RP2040 board |
 
 ## Install on a Snapmaker U1 (extended firmware)
 
