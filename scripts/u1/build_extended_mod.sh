@@ -35,8 +35,9 @@ install -m 644 "$SRC/scripts/parallel_preload.py" \
     "$R/home/lava/moonraker/moonraker/components/parallel_preload.py"
 cp -r "$SRC/config/parallel" "$R/usr/local/share/klipper-parallel/config/"
 install -m 644 "$SRC"/docs/Parallel_*.md "$R/usr/local/share/klipper-parallel/docs/"
-# A Windows checkout may have CRLF line ends, the printer needs LF
-find "$R" -type f -exec sed -i 's/\r$//' {} +
+# A Windows checkout may have CRLF line ends, the printer needs LF (perl:
+# "sed -i" is different on macOS)
+find "$R" -type f -exec perl -pi -e 's/\r$//' {} +
 find "$R" -type d -exec chmod 755 {} +
 find "$R/usr" -type f -exec chmod 644 {} +
 GITREV=$(git -C "$SRC" describe --always --dirty 2>/dev/null || echo unknown)

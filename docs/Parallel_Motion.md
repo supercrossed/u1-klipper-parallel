@@ -39,7 +39,7 @@ Good to know:
   stops. It first waits for a background move of the same motor.
 * `STOP_ON_ENDSTOP` (homing) is not possible with `BG=1`. Home before the
   print.
-* `M84` waits until background moves are finished.
+* `M84` waits until background moves are finished, at most 2 minutes.
 
 ## From the console, a macro or the print file
 

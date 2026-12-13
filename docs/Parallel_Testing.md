@@ -57,15 +57,18 @@ With AFC or Happy Hare this needs `tool_changes: parallel`. In the
 `framework` mode, go on with step 6. The lane names and T numbers here belong to
 `u1-steppers.cfg`.
 
-1. Park all toolheads. Toolhead 1 has the filament of lane `a1`, lane `b1` is
-   parked. `PARALLEL_STATUS` has to show the same
+1. Pick up toolhead 0 (`PICK_EXTRUDER`), so that toolhead 1 is parked. After
+   `PARK_EXTRUDER` the last toolhead still counts as active and is not
+   preloaded. Toolhead 1 has the filament of lane `a1`, lane `b1` is parked.
+   `PARALLEL_STATUS` has to show the same
    ([U1 setup](Parallel_U1_Setup.md#5-check-what-is-loaded)). T5 is lane `b1`.
 2. `PARALLEL_TEST_PREPARE T=5 MATERIAL=PLA TEMP=220`. Watch: heat, pull the
    old filament out, park `a1`, bring `b1` to the toolhead, push it into the
    gears, cool down.
 3. Tune the values, see [Materials](Parallel_Materials.md).
 4. Load `a1` again: `PARALLEL_PREPARE T=1 WAIT=1`. Then repeat step 2 during a
-   print with toolhead 0: `PARALLEL_PREPARE T=5 NOW=1`. The print goes on, and the U1 does not stop because of missing filament.
+   print with toolhead 0: `PARALLEL_PREPARE T=5 NOW=1`. The print goes on, and
+   the U1 does not stop because of missing filament.
 5. After the print, with the axes homed: `PARALLEL_TOOL_CHANGE T=5`. It only
    swaps the toolhead and purges. `PARALLEL_STATUS` shows one fast change.
 
@@ -96,7 +99,9 @@ toolhead 1 (`u1-emu.cfg`: lane `gate0` = T1, `gate1` = T4):
   the error is `no filament at gate` and the toolhead keeps its old filament.
   Without one, the lane goes to `error` after a few tries.
 * Cancel a print while a toolhead is being prepared. All motors stop, the
-  heaters go off.
+  heaters go off and stay off.
+* Pause a print shortly before a tool change. No parked toolhead heats up
+  until you resume.
 
 ## What to send back
 

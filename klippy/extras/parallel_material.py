@@ -39,6 +39,9 @@ OPTIONS = {
     'grip_distance': (0., 500.), 'grip_speed': (0.1, 200.),
     'purge_length': (0., 1000.), 'purge_speed': (0.1, 100.)}
 
+POLL_TIME = 1.      # while a swap is announced: is the print paused?
+# An announced swap that is this late on the active head is already over
+LATE_TIME = 5.
 # A tool that was preheated but not used is cooled down again
 PREHEAT_TIMEOUT = 900.
 
@@ -67,6 +70,8 @@ class MaterialPlanner(object):
         self.eta = {}           # tool -> estimated time of its swap
         self.deferred = set()   # tools whose preload waits for its time
         self.preheated = {}     # head name -> (tool, expiry time)
+        self.after_pause = set()    # heads that RESUME heats for nobody
+        self.last_tick = None
         self.timer = self.reactor.register_timer(self._tick)
         gcode = self.printer.lookup_object('gcode')
         for cmd in ('PARALLEL_SET_MATERIAL', 'PARALLEL_TOOL_ETA',
@@ -147,8 +152,27 @@ class MaterialPlanner(object):
         now = self.reactor.monotonic()
         for lane in head.lanes:
             for t in self._lane_tools(lane):
-                if t in self.eta and self.eta[t] <= now + 5.:
+                if t in self.eta and self.eta[t] <= now + LATE_TIME:
                     self.arrived(t)
+    def note_heaters_off(self):
+        self.eta.clear()
+        self.deferred.clear()
+        self.preheated.clear()
+        self.after_pause.clear()
+    def note_paused_heat(self, head):
+        self.after_pause.add(head.name)
+        self.reactor.update_timer(self.timer, self.reactor.NOW)
+    def _resumed(self):
+        """Cool down what PAUSE had stored while a preload was heating."""
+        names, self.after_pause = self.after_pause, set()
+        for name in names:
+            head = self.mgr.heads[name]
+            if head.is_active() or name in self.preheated:
+                continue
+            lane, standby = head.loaded_lane, None
+            if lane is not None and self.describe(lane)[1]:
+                standby = self.value(lane, 'standby_temp')
+            head.resumed(standby)
     def clear(self):
         self.eta.clear()
         self.deferred.clear()
@@ -172,14 +196,35 @@ class MaterialPlanner(object):
                other.head is lane.head and eta < self.eta[tool]:
                 return False
         return True
+    def _hold_while_paused(self, eventtime):
+        """The print is paused: every announced swap moves back."""
+        last, self.last_tick = self.last_tick, eventtime
+        if not self.mgr.is_paused():
+            return False
+        # Not more than one poll: the timer may have slept before that
+        passed = min(eventtime - (eventtime if last is None else last),
+                     POLL_TIME)
+        for tool in self.eta:
+            self.eta[tool] += passed
+        for name, (tool, expiry) in self.preheated.items():
+            self.preheated[name] = (tool, expiry + passed)
+        return True
     def _tick(self, eventtime):
         # Timer: must not pause
-        wake = eventtime + 3600.
+        if self._hold_while_paused(eventtime):
+            return eventtime + POLL_TIME
+        self._resumed()
+        wake = eventtime + (POLL_TIME if self.eta or self.preheated
+                            else 3600.)
         for tool in list(self.eta):
             lane = self.mgr.tool_map.get(tool)
             if lane is None or lane.head is None:
                 continue
             eta = self.eta[tool]
+            if eventtime > eta + LATE_TIME and lane.head.is_active():
+                # AFC / Happy Hare changed the lane on the active head
+                self.arrived(tool)
+                continue
             if tool in self.deferred:
                 start = eta - self.value(lane, 'preload_lead_time', 0.)
                 if eventtime >= start:
@@ -227,13 +272,16 @@ class MaterialPlanner(object):
         lane = self.mgr.tool_map.get(tool)
         if head.is_active() or lane is None:
             return
-        head.request_temp(self.value(lane, 'standby_temp', 0.), lower=True)
+        # Not if it was turned off or cooled down in the meantime
+        head.cool_to(self.value(lane, 'standby_temp', 0.))
     # Parameters for change_gcode, arrival_gcode, load_gcode, unload_gcode
     def template_params(self, head, lane, tool, old):
         name, temp = self.describe(lane, tool)
-        if old is not None:
+        unload_temp = self.describe(old or lane)[1]
+        if old is not None and not head.needs_prime:
             o_name, o_temp = self.describe(old)
         else:
+            # Empty, or the filament in it was never purged
             o_name, o_temp = head.residue
         v = self.value
         return {
@@ -243,7 +291,7 @@ class MaterialPlanner(object):
             'PURGE_TEMP': max(temp, o_temp),
             'LOAD_TEMP': v(lane, 'load_temp', head.idle_load_temp) or temp,
             'UNLOAD_TEMP': v(old or lane, 'unload_temp',
-                             head.idle_unload_temp) or o_temp,
+                             head.idle_unload_temp) or unload_temp,
             'UNLOAD_DISTANCE': v(old or lane, 'unload_distance',
                                  head.idle_unload_distance),
             # -1: not set for this material, the macro uses its own default

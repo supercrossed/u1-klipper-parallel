@@ -244,6 +244,62 @@ class PostProcessTest(unittest.TestCase):
         r = run(g2)
         self.assertIn('nothing to do', r.stderr)
         self.assertEqual(open(g2).read(), "G28\nG1 X10 Y10 E1\n")
+    def test_output_file(self):
+        # -o is written, also if there is nothing to change
+        out = os.path.join(self.dir, 'out.gcode')
+        single = os.path.join(self.dir, 'single.gcode')
+        with open(single, 'w') as f:
+            f.write("G28\nG1 X10 Y10 E1\n")
+        for path in (single, self.g):
+            self.assertEqual(run(path, '-o', out).returncode, 0)
+            with open(out) as f:
+                self.assertIn("G28", f.read())
+            os.unlink(out)
+    def test_text_with_numbers(self):
+        with open(self.g) as f:
+            text = f.read()
+        with open(self.g, 'w') as f:
+            f.write(text.replace("G28\n", "G28\nM117 Version 1.2.3\n"
+                                 "M486 AName.1-2.3\ng1 x10 y20.5 f6000\n"))
+        r = run(self.g)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("M117 Version 1.2.3", self.lines())
+    def test_moonraker_component(self):
+        # Moonraker creates its components in random order and calls
+        # component_init() afterwards
+        import types
+        from unittest import mock
+        fm = types.ModuleType('mk.file_manager.file_manager')
+        fm.METADATA_SCRIPT = '/moonraker/metadata.py'
+        pkg = types.ModuleType('mk.file_manager')
+        pkg.__path__, pkg.file_manager = [], fm
+        root = types.ModuleType('mk')
+        root.__path__ = []
+        storage = types.SimpleNamespace(default_metadata_parser_timeout=20.)
+        server = types.SimpleNamespace(
+            lookup_component=lambda name, default=None:
+            types.SimpleNamespace(gcode_metadata=storage))
+        opts = {'options': '--lookahead 2'}
+        get = lambda name, default=None, **kw: opts.get(name, default)
+        config = types.SimpleNamespace(
+            get_server=lambda: server, get=get, getboolean=get, getfloat=get,
+            error=ValueError)
+        comp = types.ModuleType('mk.parallel_preload')
+        comp.__file__, comp.__package__ = SCRIPT, 'mk'
+        with mock.patch.dict(sys.modules, {
+                'mk': root, 'mk.file_manager': pkg,
+                'mk.file_manager.file_manager': fm}):
+            with open(SCRIPT) as f:
+                exec(compile(f.read(), SCRIPT, 'exec'), comp.__dict__)
+            obj = comp.load_component(config)
+            fm.METADATA_SCRIPT = '/moonraker/mmu_server.py -m'
+            obj.component_init()
+            b64 = comp._b64('/moonraker/mmu_server.py -m')
+            self.assertTrue(fm.METADATA_SCRIPT.endswith('--pp-chain ' + b64))
+            self.assertEqual(storage.default_metadata_parser_timeout, 900.)
+            opts['options'] = '--lookahed 2'
+            with self.assertRaises(ValueError):
+                comp.load_component(config)
     def test_moonraker_wrapper_chain(self):
         # Simulate Moonraker calling the chained metadata script
         import base64

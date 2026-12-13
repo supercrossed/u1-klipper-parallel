@@ -30,7 +30,8 @@ Write the name of your own lane layout at the end. The script then knows
 which lanes share a toolhead.
 
 Restart Moonraker. Every uploaded file is processed before it can be
-printed, also with "Upload and print".
+printed, also with "Upload and print". A very large file (100 MB) can take a
+few minutes. Happy Hare's own processing still runs after it.
 
 ### B) On your PC (every other printer)
 
@@ -399,11 +400,8 @@ Try it with the [multicolour cube](Parallel_Test_Cube.md).
 | `--printer-cfg FILE` | | file with your `[parallel_lane]` sections |
 | `--mode prepare\|sequence\|none` | prepare | `sequence`: only send the order |
 | `--accel`, `--max-velocity` | 5000, 500 | for the time estimate |
-| `--force` | | process a file again |
 | `-o FILE` | | write a new file instead of changing this one |
 | `--spread-axis`, `--spread-distance`, `--lane-velocity`, `--lane-accel`, `--printer-accel`, `--safety` | | move a lane together with print moves, see [How it works](Parallel_Operations.md#other-ways-to-move-a-lane) |
 
-A file is processed only once. All other lines stay exactly as they were.
-
-**Happy Hare:** load `[parallel_preload]` after `[mmu_server]` in Moonraker.
-Happy Hare's own processing then still runs.
+A file is processed only once. Other options: slice or upload the original file
+again. All other lines stay exactly as they were.

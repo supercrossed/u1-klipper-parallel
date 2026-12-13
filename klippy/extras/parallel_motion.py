@@ -144,6 +144,8 @@ def plan_move(p0, v0, p1, vmax, accel, v_end=0.):
             pieces.append(pc)
             p, v = pc.end_p(), 0.
             continue
+        # Too short to get up to v_end: arrive as fast as possible
+        ue = min(ue, math.sqrt(u0 * u0 + 2. * accel * D))
         # Trapezoid u0 -> up -> ue
         up2 = (2. * accel * D + u0 * u0 + ue * ue) * .5
         up = min(math.sqrt(max(up2, 0.)), vmax)
@@ -510,13 +512,16 @@ class BackgroundMotion(object):
             self._try_start_next()
             return
         self.pending.extend(pieces)
-        start = max(self.end_time, req.not_before,
-                    self.backend.safe_start_time())
+        safe = self.backend.safe_start_time()
+        start = max(self.end_time, req.not_before, safe)
         self.next_piece_time = start
         req.start_time = start
         self.stats_moves += 1
-        self._commit_until(start + self.backend.chunk_time)
-        self.backend.note_activity(self.end_time)
+        if start <= safe + self.backend.chunk_time or \
+           start <= self.end_time:
+            self._commit_until(start + self.backend.chunk_time)
+        # else: a delayed start, on_step_gen() commits it in time
+        self.backend.note_activity(max(self.end_time, start))
         self.reactor.update_timer(self.done_timer, self.reactor.NOW)
     def _finish_req(self, req, result):
         if req.sensor is not None:
@@ -532,6 +537,8 @@ class BackgroundMotion(object):
             start = self.next_piece_time
             if start is None:
                 start = self.end_time
+            if start >= t_limit:
+                break   # delayed start: can still be stopped until then
             if start + pc.dt > t_limit + chunk and pc.dt > 2. * chunk:
                 # Long piece - split so we never commit too far ahead
                 rest = pc.split(max(t_limit - start, chunk))
@@ -600,7 +607,8 @@ class BackgroundMotion(object):
     # Sensor handling
     def _sensor_event(self, eventtime, state):
         req = self.active
-        if req is None or req.kind != 'seek' or req.triggered:
+        if req is None or req.kind != 'seek' or req.triggered or \
+           req.result_override is not None:
             return
         if state != req.trigger_state:
             return
@@ -713,9 +721,15 @@ class BackgroundMotion(object):
         return True
     def shutdown(self):
         self.pending.clear()
+        reqs = list(self.queue)
+        if self.active is not None:
+            reqs.insert(0, self.active)
         self.queue.clear()
         self.active = None
         self.enabled = False
+        for req in reqs:
+            # Nobody may wait for a move that never ends
+            self._finish_req(req, 'cancelled')
     def get_status(self, eventtime):
         est = self.backend.est_print_time(eventtime)
         return {
@@ -772,6 +786,7 @@ class StepperLease(object):
         # Callables that return True while a multi step background
         # operation still needs the stepper (even between two leases)
         self.holders = []
+        self.in_call = False
         self._orig = {}
         self._install_guard()
         pm.avoid_enable_stall(stepper)
@@ -786,12 +801,19 @@ class StepperLease(object):
             setattr(st, name, self._make_guard(name, orig))
     def _make_guard(self, name, orig):
         def guarded(*args, **kwargs):
-            if self.is_held():
+            if not self.in_call and self.is_held():
                 self._wait_for_owner(name)
             return orig(*args, **kwargs)
         return guarded
     def _call(self, name, *args):
-        return self._orig[name](*args)
+        # MCU_stepper.set_stepper_kinematics() calls self.set_trapq(): our
+        # own calls must not end up in the guard, they would wait for
+        # themselves.  None of these methods pauses.
+        self.in_call = True
+        try:
+            return self._orig[name](*args)
+        finally:
+            self.in_call = False
     def is_held(self):
         if self.active:
             return True
@@ -835,13 +857,13 @@ class StepperLease(object):
         self.active = True
         self.pm.note_lease(self, True)
         return self.mover
-    def release(self, wait=True, stop=False):
+    def release(self, wait=True, stop=False, timeout=30.):
         if not self.active:
             return True
         if stop and self.mover.is_busy():
             self.mover.stop()
         if wait:
-            if not self.mover.wait_idle(timeout=30., steps_generated=True):
+            if not self.mover.wait_idle(timeout, steps_generated=True):
                 raise self.printer.command_error(
                     "%s: timeout waiting for background motion" % self.name)
             if not self.active:
@@ -1049,9 +1071,9 @@ class PrinterParallelMotion(object):
             return
         logging.info("parallel_motion: releasing %s before activation",
                      lease.name)
-        # Let a running background move finish (it is short - a retract or
-        # grip), then hand the stepper back before the toolhead uses it
-        lease.release(wait=True, stop=False)
+        # Let a running background move finish, then hand the stepper back
+        # before the toolhead uses it
+        lease.release(wait=True, stop=False, timeout=lease.guard_timeout)
     # Stall free move of a parked (inactive) extruder
     cmd_BG_EXTRUDER_MOVE_help = ("Move a parked extruder without stalling the"
                                  " print: BG_EXTRUDER_MOVE EXTRUDER=<name>"

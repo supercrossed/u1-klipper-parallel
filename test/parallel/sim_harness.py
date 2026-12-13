@@ -172,8 +172,14 @@ class FakeHeater(object):
         return self.temp, self.target
 
 class FakeHeaters(object):
+    def __init__(self, printer):
+        self.printer = printer
     def set_temperature(self, heater, temp, wait=False):
         heater.set_temp(temp)
+    def turn_off_all_heaters(self, print_time=0.):
+        for obj in self.printer.objects.values():
+            if isinstance(obj, FakeExtruder):
+                obj.heater.set_temp(0.)
 
 class FakeStepper(object):
     """MCU_stepper stand-in: position follows the trapq it is attached to."""
@@ -189,6 +195,7 @@ class FakeStepper(object):
         return self.name
     def set_stepper_kinematics(self, sk):
         old, self.sk = self.sk, sk
+        self.set_trapq(self.tq)     # like MCU_stepper
         return old
     def set_trapq(self, tq):
         self.pos = self.get_commanded_position()
@@ -308,7 +315,7 @@ class FakePrinter(object):
         self.gcode = FakeGcode(self)
         self.objects['gcode'] = self.gcode
         self.objects['gcode_macro'] = FakeGcodeMacro()
-        self.objects['heaters'] = FakeHeaters()
+        self.objects['heaters'] = FakeHeaters(self)
         self.objects['toolhead'] = FakeToolhead(self)
         self.sections = {}
     def get_reactor(self):

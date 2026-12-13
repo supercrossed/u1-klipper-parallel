@@ -22,8 +22,8 @@
 #         [parallel_preload]
 #         options: --lookahead 2
 #     The component chains in front of the current metadata script (stock
-#     metadata.py or Happy Hare's mmu_server), so both keep working.  Load
-#     it AFTER [mmu_server] if Happy Hare is installed.
+#     metadata.py or Happy Hare's mmu_server), so both keep working.  The
+#     order of the sections in moonraker.conf does not matter.
 #
 # What it does
 #   * finds every tool change (bare "T<n>" lines, as emitted by Orca for the
@@ -43,7 +43,8 @@
 #     G-Code" - no background requests at all
 #   * reports how many changes will be fast/inline for a given lane layout
 
-import argparse, base64, bisect, math, os, re, shlex, shutil, sys, tempfile, time
+import argparse, array, base64, bisect, math, os, re, shlex, shutil, sys
+import tempfile, time
 
 VERSION = "1.1"
 MARKER = "; processed by parallel_preload"
@@ -57,7 +58,11 @@ HH_LOAD_RE = re.compile(r"^\s*MMU_START_LOAD_INITIAL_TOOL\b")
 START_RE = re.compile(r"^\s*START_PRINT_(?:PARALLEL|AFC|HAPPY_HARE)\b[^;]*?"
                       r"\bTOOL=(\d+)")
 G_RE = re.compile(r"^\s*([GM])(\d+)(?:\.\d+)?\b(.*)$", re.IGNORECASE)
-PARAM_RE = re.compile(r"([A-Za-z])\s*(-?[\d.]+(?:[eE][-+]?\d+)?)")
+PARAM_RE = re.compile(r"([A-Za-z])\s*([-+]?(?:\d+\.?\d*|\.\d+)"
+                      r"(?:[eE][-+]?\d+)?)")
+# The only commands the time estimate looks at.  Others can have any text
+# behind them ("M117 Version 1.2.3")
+TIMED_CODES = {'G': (0, 1, 2, 3, 4, 90, 91, 92), 'M': (82, 83, 204)}
 # How far before a tool change the printer is told when it happens (s)
 ETA_STEPS = (300., 180., 120., 90., 60., 45., 30., 20., 10.)
 LAYER_RE = re.compile(r"^;\s*(LAYER_CHANGE|LAYER:|CHANGE_LAYER)", re.I)
@@ -103,7 +108,15 @@ class Estimator(object):
                 self.accel = max(100., float(svl.group(1)))
             return 0., None
         letter, num, rest = m.group(1).upper(), int(m.group(2)), m.group(3)
-        params = dict((k.upper(), float(v)) for k, v in PARAM_RE.findall(rest))
+        if num not in TIMED_CODES[letter]:
+            return 0., None
+        try:
+            # "X10.5 Y3 E.1"
+            params = dict([(p[0], float(p[1:]))
+                           for p in rest.upper().split()])
+        except ValueError:
+            params = dict([(k.upper(), float(v))
+                           for k, v in PARAM_RE.findall(rest)])
         dt = 0.
         info = None
         if letter == 'G' and num in (0, 1, 2, 3):
@@ -262,13 +275,13 @@ class ToolChange(object):
         self.time = time
         self.is_macro = False
 
-def scan(path, accel, max_v):
+def scan(path, accel, max_v, want_moves=True):
     est = Estimator(accel, max_v)
     changes = []
     repeats = []
     hh_initial = None
     first_cmd_line = None
-    line_times = []
+    line_times = array.array('d')   # 8 bytes per line, files can be huge
     move_info = {}
     processed = False
     settings = {}
@@ -277,13 +290,15 @@ def scan(path, accel, max_v):
         for n, line in enumerate(f):
             if line.startswith(MARKER):
                 processed = True
+                break
             if line.startswith(';'):
                 m = SETTING_RE.match(line)
                 if m:
                     settings[m.group(1)] = m.group(2)
                 elif len(layer_lines) < 2 and LAYER_RE.match(line):
                     layer_lines.append(n)
-            m = T_RE.match(line)
+            is_move = line[:1] == 'G'   # most lines: skip what can not match
+            m = None if is_move else T_RE.match(line)
             if m:
                 tool = int(m.group(1))
                 if changes and changes[-1].tool == tool:
@@ -295,19 +310,22 @@ def scan(path, accel, max_v):
                 if first_cmd_line is None:
                     first_cmd_line = n
                 continue
-            m = HH_SETUP_RE.match(line)
-            if m:
-                hh_initial = int(m.group(1))
-            first = START_RE.match(line)
-            if first:
-                first = int(first.group(1))
-            elif HH_LOAD_RE.match(line):
-                first = hh_initial
-            if first is not None and not changes:
+            first = None
+            if not is_move and not changes:
+                m = HH_SETUP_RE.match(line)
+                if m:
+                    hh_initial = int(m.group(1))
+                m = START_RE.match(line)
+                if m:
+                    first = int(m.group(1))
+                elif HH_LOAD_RE.match(line):
+                    first = hh_initial
+            if first is not None:
                 changes.append(ToolChange(0, n, first, est.time))
                 changes[0].is_macro = True
             dt, info = est.feed_line(line)
-            if info is not None and info['kinematic'] and not info['arc'] \
+            if want_moves and info is not None and info['kinematic'] \
+               and not info['arc'] \
                and info['e'] > 0.:
                 move_info[n] = info
             if first_cmd_line is None and line.strip() and \
@@ -550,12 +568,16 @@ def write_output(src, dst, before, after, replace, spread, report, args):
 
 def process(path, args, out_path=None):
     layout = read_lane_layout(args.printer_cfg)
-    res = scan(path, args.accel, args.max_velocity)
-    if res['processed'] and not args.force:
-        log("%s already processed - skipping" % (path,))
-        return False
-    if not res['changes']:
-        log("no tool changes in %s - nothing to do" % (path,))
+    res = scan(path, args.accel, args.max_velocity, bool(args.spread_axis))
+    unchanged = None
+    if res['processed']:
+        unchanged = "%s already processed - skipping" % (path,)
+    elif not res['changes']:
+        unchanged = "no tool changes in %s - nothing to do" % (path,)
+    if unchanged is not None:
+        log(unchanged)
+        if out_path and os.path.abspath(out_path) != os.path.abspath(path):
+            shutil.copyfile(path, out_path)
         return False
     before, after, replace, spread, report = plan_insertions(res, args,
                                                              layout)
@@ -611,8 +633,6 @@ def build_parser():
     p.add_argument('--lane-accel', type=float, default=500.)
     p.add_argument('--printer-accel', type=float, default=10000.)
     p.add_argument('--safety', type=float, default=0.8)
-    p.add_argument('--force', action='store_true',
-                   help="process even if the file was processed before")
     return p
 
 ######################################################################
@@ -679,15 +699,33 @@ def load_component(config):
 
 class MoonrakerPreload(object):
     def __init__(self, config):
-        import logging
+        self.server = config.get_server()
         self.enabled = config.getboolean('enable', True)
-        options = config.get('options', '--lookahead 1')
+        self.options = config.get('options', '--lookahead 1')
+        # Large files take longer than Moonraker's 20 seconds
+        self.timeout = config.getfloat('timeout', 900., above=0.)
+        try:
+            build_parser().parse_args(shlex.split(self.options) + ['x'])
+        except SystemExit:
+            raise config.error("[parallel_preload] unknown option in"
+                               " 'options: %s'" % (self.options,))
+    def component_init(self):
+        # Moonraker creates the components in random order and calls this
+        # when all of them exist: Happy Hare's mmu_server has replaced the
+        # metadata script by now
+        if not self.enabled:
+            return
+        import logging
         from .file_manager import file_manager
         prev = file_manager.METADATA_SCRIPT
-        if self.enabled:
-            file_manager.METADATA_SCRIPT = "%s --pp-options %s --pp-chain %s" % (
-                os.path.abspath(__file__), _b64(options), _b64(prev))
-            logging.info("parallel_preload: chained in front of %s", prev)
+        file_manager.METADATA_SCRIPT = "%s --pp-options %s --pp-chain %s" % (
+            os.path.abspath(__file__), _b64(self.options), _b64(prev))
+        logging.info("parallel_preload: chained in front of %s", prev)
+        fm = self.server.lookup_component('file_manager', None)
+        storage = getattr(fm, 'gcode_metadata', None)
+        old = getattr(storage, 'default_metadata_parser_timeout', None)
+        if old is not None:
+            storage.default_metadata_parser_timeout = max(old, self.timeout)
 
 def main():
     if '--pp-chain' in sys.argv or '--pp-options' in sys.argv:

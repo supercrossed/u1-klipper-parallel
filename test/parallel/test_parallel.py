@@ -61,6 +61,13 @@ class PlannerTest(unittest.TestCase):
             vmax = rnd.uniform(1, 100)
             accel = rnd.uniform(10, 5000)
             self.check(p0, v0, p1, vmax, accel)
+    def test_unreachable_end_speed(self):
+        # The last piece is too short to speed up to seek_speed
+        for a, b in (((1., 50.), (31., 30.)), ((1., 80.), (41., 60.))):
+            pieces = pmod.plan_profile(0., 0., [a, b], 600.)
+            self.assertAlmostEqual(integrate(pieces), b[0], places=5)
+            for pc in pieces:
+                self.assertLessEqual(abs(pc.a), 600. + 1e-6)
     def test_profile(self):
         pieces = pmod.plan_profile(0., 0., [(400., 100.), (450., 10.)], 1000.)
         self.assertAlmostEqual(integrate(pieces), 450., places=5)

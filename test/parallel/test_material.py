@@ -127,6 +127,163 @@ class MaterialTest(unittest.TestCase):
             return op
         self.assertIsNone(sim.run(printer, main).error)
         self.assertEqual([t for e, t in temps], [235., 140., 235., 140.])
+    def test_standby_after_print_temperature(self):
+        # Its last use ended at 220: no more heat is needed for the preload,
+        # but it must not wait at 220 either
+        printer, mgr, path, heater, temps = self.build()
+        for tool in (1, 3):
+            self.material(mgr, tool, 'PLA', 220)
+        def main(p):
+            p.objects['heaters'].set_temperature(heater, 220.)
+            sim.sleep(p, 10.)
+            op = mgr.prepare(3)
+            op.wait()
+            return op
+        self.assertIsNone(sim.run(printer, main).error)
+        self.assertEqual([t for e, t in temps], [220., 150.])
+    def test_request_during_the_preload_wins(self):
+        # ... also while the preload itself does not use the heater
+        printer, mgr, path, heater, temps = self.build(
+            states={'a1': 'parked'})
+        self.material(mgr, 3, 'PLA', 210)
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            p.objects['heaters'].set_temperature(heater, 210.)
+            op.wait()
+            return op
+        self.assertIsNone(sim.run(printer, main).error)
+        self.assertEqual(heater.target, 210.)
+    def abort_before_grip(self, how, then, **kw):
+        """The preload of T3 ends after the filament has reached the
+        toolhead, but before the extruder gears have taken it"""
+        printer, mgr, path, heater, temps = self.build(**kw)
+        self.material(mgr, 1, 'PLA', 212)
+        self.material(mgr, 3, 'PETG', 250)
+        head = mgr.heads['extruder1']
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'heat for grip')
+            if how == 'off':
+                p.objects['heaters'].turn_off_all_heaters()
+            else:
+                op.cancel_requested = True
+            op.wait()
+            self.assertIsNotNone(op.error)
+            self.assertEqual(mgr.lanes['b1'].state, pl.LANE_LOADED)
+            self.assertTrue(head.needs_grip)
+            return then(p, mgr, head)
+        logging.disable(logging.CRITICAL)
+        try:
+            sim.run(printer, main)
+        finally:
+            logging.disable(logging.NOTSET)
+        return printer, mgr, path, heater, temps
+    def test_aborted_before_the_grip(self):
+        for how in ('off', 'cancel'):
+            def then(p, mgr, head):
+                moved = head.lease.total_moved
+                mgr.change_tool(3)
+                self.assertAlmostEqual(head.lease.total_moved - moved, 25.,
+                                       delta=0.01)
+            printer, mgr, path, heater, temps = self.abort_before_grip(
+                how, then)
+            self.assertEqual((mgr.changes_fast, mgr.changes_inline), (0, 1))
+            self.assertFalse(mgr.heads['extruder1'].needs_grip)
+            # The print waits for it: not down to the standby temperature
+            self.assertEqual(temps[-1][1], 250.)
+            self.assertAlmostEqual(path.tip('b1'), 645., delta=1.)
+    def test_aborted_then_prepared_again(self):
+        def then(p, mgr, head):
+            op = mgr.prepare(3)
+            op.wait()
+            self.assertIsNone(op.error)
+            self.assertFalse(head.needs_grip)
+            self.assertIsNone(mgr.prepare(3))
+        self.abort_before_grip('cancel', then)
+    def test_aborted_then_another_lane(self):
+        # Nothing to melt or to cut: the lane motor can take it out
+        residue = []
+        for unload in ('retract', 'cut'):
+            def then(p, mgr, head):
+                head.idle_unload = unload
+                head.heat_timeout = 1.
+                mgr.materials.tools[1]['temp'] = 0.
+                residue.append(head.residue)
+                head.grip_requires_heat = False
+                op = mgr.prepare(1)
+                op.wait()
+                self.assertIsNone(op.error)
+            printer, mgr, path, heater, temps = self.abort_before_grip(
+                'off', then)
+            self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'a1')
+            self.assertAlmostEqual(path.tip('b1'), 0., delta=1.)
+            # It was never in the nozzle: the PLA before it still is
+            self.assertEqual(residue[-1], ('PLA', 212.))
+            self.assertEqual(mgr.heads['extruder1'].residue, residue[-1])
+    def test_unknown_print_temperature(self):
+        # Nobody would heat it up again after a standby temperature
+        printer, mgr, path, heater, temps = self.build(
+            {'default': {'standby_temp': '170'}})
+        def main(p):
+            p.objects['heaters'].set_temperature(heater, 220.)
+            op = mgr.prepare(3)
+            op.wait()
+            self.assertIsNone(op.error)
+        sim.run(printer, main)
+        self.assertEqual([t for e, t in temps], [220.])
+    def test_pause_during_a_preload(self):
+        # The U1 stores the target of every heater when it pauses, and sets
+        # it again when it goes on.  Here it is the one of our unload
+        # ... or still the one of the last print with this toolhead
+        for wait, hot in ((True, False), (False, False), (True, True),
+                          (False, True)):
+            printer, mgr, path, heater, temps = self.build()
+            if hot:
+                heater.set_temp(250.)
+                heater.temp = 250.
+            self.material(mgr, 1, 'PETG', 250)
+            self.material(mgr, 3, 'PLA', 210)
+            pr = printer.objects['pause_resume'] = type('PR', (), {})()
+            pr.is_paused = False
+            def main(p):
+                heaters = p.objects['heaters']
+                op = mgr.prepare(3)
+                watch_phase(p, op, 'extruder retract' if hot
+                            else 'heat for unload')
+                saved = heater.target
+                pr.is_paused = True
+                heaters.set_temperature(heater, 40.)
+                if wait:
+                    op.wait()
+                    sim.sleep(p, 60.)
+                    self.assertEqual(heater.target, 40.)
+                else:
+                    sim.sleep(p, 1.)
+                heaters.set_temperature(heater, saved)
+                pr.is_paused = False
+                op.wait()
+                self.assertIsNone(op.error)
+                sim.sleep(p, 10.)
+            sim.run(printer, main)
+            self.assertEqual(heater.target, 150., wait)
+    def test_turn_off_heaters(self):
+        # End of the print: nothing may heat after that
+        for phase in ('heat for unload', 'park'):
+            printer, mgr, path, heater, temps = self.build()
+            self.material(mgr, 1, 'PLA', 212)
+            self.material(mgr, 3, 'PLA', 212)
+            def main(p):
+                self.cmd(mgr, 'PARALLEL_TOOL_ETA', T=3, ETA=60)
+                op = mgr.prepare(3)
+                watch_phase(p, op, phase)
+                p.objects['heaters'].turn_off_all_heaters()
+                op.wait()
+                sim.sleep(p, 100.)
+                return op
+            op = sim.run(printer, main)
+            self.assertIn('turned off', str(op.error), phase)
+            self.assertEqual(heater.target, 0., phase)
     # Timing of the upcoming swap
     def run_eta(self, mgr, printer, etas, wait):
         """etas: [(time, tool, eta)]"""
@@ -167,6 +324,49 @@ class MaterialTest(unittest.TestCase):
         self.material(mgr, 1, 'PLA', 212)
         self.run_eta(mgr, printer, [(0., 1, 10.)], 1000.)
         self.assertEqual([t for e, t in temps], [212., 150.])
+    def test_pause_moves_the_swap(self):
+        printer, mgr, path, heater, temps = self.build()
+        self.material(mgr, 1, 'PLA', 212)
+        pr = printer.objects['pause_resume'] = type('PR', (), {})()
+        pr.is_paused = False
+        def main(p):
+            t0 = p.reactor.monotonic()
+            self.cmd(mgr, 'PARALLEL_TOOL_ETA', T=1, ETA=100)
+            sim.sleep(p, 20.)
+            pr.is_paused = True
+            sim.sleep(p, 500.)
+            self.assertEqual(temps, [])
+            pr.is_paused = False
+            sim.sleep(p, 60.)
+            return t0
+        t0 = sim.run(printer, main, timeout=5000.)
+        self.assertEqual([t for e, t in temps], [212.])
+        self.assertAlmostEqual(temps[0][0] - t0, 570., delta=2.5)
+    def test_lane_changed_by_the_framework(self):
+        # T3 came on the active toolhead, nobody told us.  It is not heated
+        # for that swap after it was parked
+        printer, mgr, path, heater, temps = self.build()
+        self.material(mgr, 3, 'PETG', 250)
+        def main(p):
+            p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder1")
+            self.cmd(mgr, 'PARALLEL_TOOL_ETA', T=3, ETA=10)
+            sim.sleep(p, 20.)
+            p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder")
+            sim.sleep(p, 20.)
+        sim.run(printer, main)
+        self.assertEqual(temps, [])
+        self.assertEqual(mgr.materials.eta, {})
+    def test_unused_preheat_never_heats(self):
+        # Switched off in the meantime: the standby temperature stays away
+        printer, mgr, path, heater, temps = self.build()
+        self.material(mgr, 1, 'PLA', 212)
+        def main(p):
+            self.cmd(mgr, 'PARALLEL_TOOL_ETA', T=1, ETA=10)
+            sim.sleep(p, 5.)
+            p.objects['heaters'].set_temperature(heater, 0.)
+            sim.sleep(p, 1000.)
+        sim.run(printer, main, timeout=5000.)
+        self.assertEqual([t for e, t in temps], [212., 0.])
     def test_active_head_is_never_touched(self):
         printer, mgr, path, heater, temps = self.build()
         self.material(mgr, 1, 'PLA', 212)
@@ -188,6 +388,21 @@ class MaterialTest(unittest.TestCase):
         self.assertEqual(temps[-1][1], 248.)
         self.assertNotIn(180., [t for e, t in temps])   # no standby dip
         self.assertEqual(heater.target, 248.)
+    def test_late_preload_keeps_the_preheat(self):
+        # load_temp above the print temperature, the preheat came first
+        materials = dict(MATERIALS, PETG=dict(
+            MATERIALS['PETG'], preheat_time='45', preload_lead_time='20',
+            load_temp='255'))
+        printer, mgr, path, heater, temps = self.build(materials)
+        self.material(mgr, 1, 'PLA', 212)
+        self.material(mgr, 3, 'PETG', 250)
+        def main(p):
+            self.cmd(mgr, 'PARALLEL_TOOL_ETA', T=3, ETA=60)
+            self.assertIsNone(mgr.prepare(3))
+            sim.sleep(p, 58.)
+            self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
+        sim.run(printer, main)
+        self.assertEqual([t for e, t in temps], [250., 255., 250.])
     def test_preload_lead_time(self):
         mats = dict(MATERIALS, PETG=dict(MATERIALS['PETG'],
                                          preload_lead_time='60'))

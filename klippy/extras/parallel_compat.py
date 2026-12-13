@@ -242,27 +242,35 @@ class FrameworkCompat(object):
         them.  Both arguments are False while the framework is not sure."""
         head = lane.head
         # It was loaded for the framework too, so the framework unloaded it
-        released = lane.framework_loaded and unloaded
+        before = lane.framework_loaded
+        released = before and unloaded
         if loaded or unloaded:
             lane.framework_loaded = loaded
+        stopped = head.loaded_lane is lane and lane.state == pl.LANE_ERROR
+        if stopped and (before is None or before == loaded):
+            return      # our unload was not finished, it does not know that
         if loaded:
             if head.loaded_lane is not lane:
+                head.note_residue()
                 other = head.loaded_lane
                 head.loaded_lane = lane
                 if other is not None and other.state == pl.LANE_LOADED:
                     other.set_state(pl.LANE_PARKED)
             if lane.state != pl.LANE_LOADED:
                 # The framework loads up to the nozzle and cuts by itself
-                head.needs_prime = head.cut = False
+                head.needs_prime = head.needs_grip = head.cut = False
+                head.pulled = 0.
                 lane.set_state(pl.LANE_LOADED)
                 lane.loaded_by = self.name
                 lane.staged_travel = 0.
                 lane.ref_travel = None
-        elif lane.state == pl.LANE_LOADED and (
+        elif (stopped and released) or lane.state == pl.LANE_LOADED and (
                 released or lane.loaded_by == self.name):
             if head.loaded_lane is lane:
+                head.note_residue()
                 head.loaded_lane = None
-                head.needs_prime = head.cut = False
+                head.needs_prime = head.needs_grip = head.cut = False
+                head.pulled = 0.
             lane.set_state(pl.LANE_PARKED)
     def _mirror_present(self, lane, present):
         if present is None:
@@ -295,10 +303,26 @@ class FrameworkCompat(object):
         pass
     def note_unloaded(self, lane):
         pass
+    def note_parked(self, lane, from_loaded):
+        """Back at the rest position (from_loaded), or where it was staged
+        from."""
+        pass
+    def note_moving(self, lane, moving):
+        """A background operation starts / stops to move the lane."""
+        pass
     def note_active(self, lane, active):
         """The head of a loaded lane starts / stops printing (command
         context, the toolhead may be flushed)."""
         pass
+    def is_synced(self, lane):
+        """The framework turns the lane motor with the extruder."""
+        return False
+    def sensor_distance(self, lane):
+        """Distance rest position -> staged sensor, None: not known"""
+        return None
+    def rest_offset(self, lane):
+        """The lane waits this much closer than at its rest position."""
+        return 0.
 
 ######################################################################
 # AFC-Klipper-Add-On
@@ -406,7 +430,8 @@ class AfcCompat(FrameworkCompat):
         if lane is None:
             return distance
         self._wait_lane(lane)
-        if lane.state != pl.LANE_STAGED or lane.staged_travel <= 0.:
+        if lane.state != pl.LANE_STAGED or lane.staged_travel <= 0. or \
+           lane.rest_offset:
             return distance
         new = max(MIN_REMAINING, distance - lane.staged_travel)
         logging.info("parallel_compat: AFC %s move to hub %.1f -> %.1f",
@@ -432,6 +457,36 @@ class AfcCompat(FrameworkCompat):
     def _is_direct(self, obj):
         fn = getattr(obj, 'is_direct_hub', None)
         return bool(fn()) if fn is not None else False
+    # AFC's load_to_hub (on by default) lets every lane wait
+    # hub_clear_move_dis in front of the hub instead of in its lane.
+    # dist_hub is the distance from the lane to this waiting place.
+    def _real_hub(self, obj):
+        """The hub with a sensor of its own that the lane goes through"""
+        hub = getattr(obj, 'hub_obj', None)
+        if hub is None or self._is_direct(obj) or \
+           getattr(hub, 'is_virtual_pin', bool)():
+            return None
+        return hub
+    def sensor_distance(self, lane):
+        obj = getattr(lane, 'afc_obj', None)
+        if obj is None or self._real_hub(obj) is None or \
+           'AFC_hub' not in (lane.staged_sensor_ref or ''):
+            return None
+        dist = getattr(obj, 'dist_hub', None)
+        if dist is None:
+            return None
+        return dist + getattr(obj.hub_obj, 'hub_clear_move_dis', 65.)
+    def rest_offset(self, lane):
+        obj = getattr(lane, 'afc_obj', None)
+        if obj is None or not getattr(obj, 'loaded_to_hub', False):
+            return 0.
+        if self._real_hub(obj) is None:
+            return 0.
+        return max(0., getattr(obj, 'dist_hub', None) or 0.)
+    def note_parked(self, lane, from_loaded):
+        obj = getattr(lane, 'afc_obj', None)
+        if obj is not None and self._real_hub(obj) is not None:
+            obj.loaded_to_hub = not from_loaded and lane.rest_offset > 0.
     def track_reference(self, lane):
         obj = getattr(lane, 'afc_obj', None)
         if obj is None:
@@ -480,6 +535,8 @@ class AfcCompat(FrameworkCompat):
         obj = getattr(lane, 'afc_obj', None)
         if obj is None or lane.is_busy() and lane.state == pl.LANE_BUSY:
             return
+        if not getattr(obj, '_afc_prep_done', True):
+            return      # AFC has not read its switches and its file yet
         if not self.todo:
             loaded = bool(getattr(obj, 'tool_loaded', False))
             self._mirror_loaded(lane, loaded, not loaded)
@@ -494,34 +551,71 @@ class AfcCompat(FrameworkCompat):
     # with SET_LANE_LOADED: that command first unsyncs and unmarks the lane
     # of the extruder that is printing.
     def note_loaded(self, lane):
+        obj = getattr(lane, 'afc_obj', None)
+        if obj is not None and self._real_hub(obj) is not None:
+            obj.loaded_to_hub = True
         self._queue_bookkeeping(lane, True)
     def note_unloaded(self, lane):
         self._queue_bookkeeping(lane, False)
     def _queue_bookkeeping(self, lane, loaded):
         obj = getattr(lane, 'afc_obj', None)
-        if obj is None or not self.mgr.sync_framework:
+        if obj is None or not self.mgr.sync_framework or lane.stage_only:
             return
         self.todo.append((obj, loaded))
         if len(self.todo) == 1:
             self.printer.get_reactor().register_callback(self._bookkeeping)
     def _bookkeeping(self, eventtime):
         while self.todo:
-            obj, loaded = self.todo[0]
-            try:
-                if getattr(obj, 'tool_loaded', False) != loaded:
-                    fn = obj.set_tool_loaded if loaded \
-                        else obj.set_tool_unloaded
-                    try:
-                        fn(gcmd="callback")
-                    except TypeError:
-                        fn()        # AFC versions without gcmd argument
-                    save = getattr(self.afc, 'save_vars', None)
-                    if save is not None:
-                        save()
-            except Exception:
-                logging.exception("parallel_compat: AFC bookkeeping for %s"
-                                  " failed", getattr(obj, 'name', '?'))
-            self.todo.pop(0)
+            entry = self.todo[0]
+            self._book(*(entry + ("callback",)))
+            # note_active() may have emptied the list in the meantime
+            if self.todo and self.todo[0] is entry:
+                self.todo.pop(0)
+    def _book(self, obj, loaded, gcmd):
+        try:
+            if getattr(obj, 'tool_loaded', False) == loaded:
+                return
+            fn = obj.set_tool_loaded if loaded else obj.set_tool_unloaded
+            self._call(fn, gcmd=gcmd)
+            save = getattr(self.afc, 'save_vars', None)
+            if save is not None:
+                save()
+        except Exception:
+            logging.exception("parallel_compat: AFC bookkeeping for %s"
+                              " failed", getattr(obj, 'name', '?'))
+    def _call(self, fn, *args, gcmd="sub_command"):
+        try:
+            fn(*args, gcmd=gcmd)
+        except TypeError:
+            fn(*args)       # AFC versions without gcmd argument
+    def is_synced(self, lane):
+        obj = getattr(lane, 'afc_obj', None)
+        # AFC_lane keeps its stepper in drive_stepper
+        for o in (obj, getattr(obj, 'drive_stepper', None)):
+            if getattr(o, '_synced_to_extruder', None) is not None:
+                return True
+        return False
+    def note_active(self, lane, active):
+        # AFC syncs the lanes when the active extruder changes.  A lane
+        # change on the same toolhead is none of that.
+        obj = getattr(lane, 'afc_obj', None)
+        if obj is None:
+            return
+        if not active:
+            if self.is_synced(lane):
+                if hasattr(obj, 'disable_buffer'):
+                    obj.disable_buffer()
+                self._call(obj.unsync_to_extruder)
+            return
+        if not lane.head.is_active():
+            return
+        while self.todo:
+            self._book(*(self.todo.pop(0) + ("sub_command",)))
+        self._book(obj, True, "sub_command")
+        function = getattr(self.afc, 'function', None)
+        fn = getattr(function, 'handle_activate_extruder', None)
+        if fn is not None:
+            self._call(fn, 0)
 
 ######################################################################
 # Happy Hare
@@ -534,6 +628,9 @@ HH_POS_UNLOADED = 0
 HH_POS_HOMED_GATE = 1
 HH_POS_LOADED = 10
 HH_ENCODER = 'encoder'
+# Sensors of one gate: mmu_entry_3, mmu_exit_3 (v3: mmu_pre_gate_3, ...)
+HH_GATE_SENSOR_RE = re.compile(r"mmu_\w*?_(\d+)$")
+SENSOR_SETTLE_TIME = 0.5
 
 class HappyHareCompat(FrameworkCompat):
     name = 'happy_hare'
@@ -542,6 +639,7 @@ class HappyHareCompat(FrameworkCompat):
         self.printer = mgr.printer
         self.lanes = {}   # gate number -> ParallelLane
         self.mmu = None
+        self.moving = {}  # gate number -> operations that move its lane
         for lane in mgr.lanes.values():
             if lane.driver == 'happy_hare':
                 gate = lane.driver_opts['hh_gate']
@@ -718,6 +816,48 @@ class HappyHareCompat(FrameworkCompat):
         if active:
             lane.framework_loaded = True
             self._set_runout(True)
+    def is_synced(self, lane):
+        mmu = self.mmu
+        if mmu is None or getattr(mmu, 'gate_selected', -1) != lane.hh_gate:
+            return False
+        try:
+            if hasattr(mmu, 'drive'):                                   # v4
+                return bool(mmu.drive().is_synced_to_extruder())
+            return bool(mmu.mmu_toolhead.is_gear_synced_to_extruder())  # v3
+        except Exception:
+            logging.info("parallel_compat: HH gear sync state unknown")
+            return False
+    # While one gate prints, Happy Hare watches the sensors of all gates.  A
+    # lane that we pull back from one of them is not a runout.
+    def note_moving(self, lane, moving):
+        if moving:
+            self._suspend_sensors(lane.hh_gate, True)
+            return
+        # The last sensor change may still be on its way
+        reactor = self.printer.get_reactor()
+        reactor.register_callback(
+            lambda e, g=lane.hh_gate: self._suspend_sensors(g, False),
+            reactor.monotonic() + SENSOR_SETTLE_TIME)
+    def _suspend_sensors(self, gate, suspend):
+        count = self.moving.get(gate, 0) + (1 if suspend else -1)
+        self.moving[gate] = count
+        if count != (1 if suspend else 0):
+            return
+        sm = getattr(self.mmu, 'sensor_manager', None)
+        sensors = getattr(sm, 'all_sensors_map', None)
+        if sensors is None:
+            sensors = getattr(sm, 'all_sensors', None) or {}
+        reactor = self.printer.get_reactor()
+        for name, sensor in sensors.items():
+            m = HH_GATE_SENSOR_RE.search(name)
+            helper = getattr(sensor, 'runout_helper', None)
+            if m is None or int(m.group(1)) != gate or helper is None:
+                continue
+            if hasattr(helper, 'suspend_events'):
+                helper.suspend_events(suspend)
+            elif hasattr(helper, 'min_event_systime'):
+                helper.min_event_systime = (reactor.NEVER if suspend
+                                            else reactor.monotonic())
     def _set_runout(self, enable):
         # v4, v3
         names = (('_enable_filament_monitoring', '_enable_runout') if enable

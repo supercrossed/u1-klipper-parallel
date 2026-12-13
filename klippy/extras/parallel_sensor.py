@@ -164,6 +164,25 @@ class AttrSensor(ParallelSensorBase):
             return self._read()
         return self.state
 
+class InvertedSensor(ParallelSensorBase):
+    """'!name': a [parallel_sensor] the other way round."""
+    def __init__(self, printer, name, source):
+        ParallelSensorBase.__init__(self, printer, name)
+        self.source = source
+    def add_listener(self, cb):
+        if not self.listeners:
+            self.state = self.get_state()
+            self.source.add_listener(self._event)
+        ParallelSensorBase.add_listener(self, cb)
+    def remove_listener(self, cb):
+        ParallelSensorBase.remove_listener(self, cb)
+        if not self.listeners:
+            self.source.remove_listener(self._event)
+    def _event(self, eventtime, state):
+        self._set_state(eventtime, not state)
+    def get_state(self):
+        return not self.source.get_state()
+
 class ParallelSensorSection(object):
     def __init__(self, config):
         self.printer = config.get_printer()
@@ -234,6 +253,8 @@ def lookup_sensor(config, ref):
         s = AttrSensor(printer, ref, obj_name, attr, invert)
     else:
         s = printer.load_object(config, 'parallel_sensor %s' % (ref,))
+        if invert:
+            s = InvertedSensor(printer, key, s)
     cache[key] = s
     return s
 

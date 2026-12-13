@@ -331,8 +331,9 @@ class BackgroundStepper(object):
         t = end_time - mt
         m = self.mover
         start = max(t, m.end_time)
-        if start > t + 1e-6:
-            # Our trapq is already busy past this move (should not happen)
+        if start > t + 1e-6 or m.pending:
+            # A move of this axis alone is still running: the distance is
+            # added to the next moves
             self.axis_carry += moved
             return
         b = self.pm.backend
@@ -427,6 +428,8 @@ class BackgroundStepper(object):
             self.set_enable(enable)
         setpos = gcmd.get_float('SET_POSITION', None)
         if setpos is not None:
+            # Synced or a G-Code axis: the position belongs to someone else
+            self.mover.check_available()
             if not self.mover.wait_idle(timeout=60., steps_generated=True):
                 raise gcmd.error("%s: still moving" % (self.name,))
             self.mover.set_position(setpos)

@@ -68,7 +68,28 @@ With AFC: `PROFILE=extended-afc-supercrossed`.
 2. On the printer: *Settings → About → Firmware Version → Local Update*.
    Choose the file and confirm.
 
-To go back, flash the official image the same way.
+**Update to a newer image:**
+
+1. Flash it the same way. Your config files stay as they are, so do not repeat
+   step 3.
+2. Replace only the folder `core/`. It has none of your settings:
+
+   ```bash
+   cd /home/lava/printer_data/config/extended/klipper
+   cp -r /usr/local/share/klipper-parallel/config/parallel/core parallel/
+   chown -R 1000:1000 parallel
+   ```
+3. With AFC: turn on *Enable AFC-Klipper-Add-On Plugin* again
+   ([AFC, step 1](Parallel_AFC_HappyHare.md#1-install)), an update turns it
+   off. With Happy Hare: install it again.
+4. Read the [release notes](Parallel_Release_Notes.md). They say if one of your
+   files needs a change.
+
+**Go back to another firmware:** first move
+`extended/klipper/parallel.cfg` to another folder and delete
+`extended/moonraker/parallel_preload.cfg`. Otherwise Klipper and Moonraker
+look for modules that are not there any more. Then flash the other image the
+same way.
 
 Keep `components.upgrade: none` in `extended/extended2.cfg` (the default).
 Otherwise an update could replace this image by one without Klipper
@@ -80,11 +101,16 @@ files. The next firmware update removes them again.
 
 ## 3. Copy the config folder
 
-SSH is off by default. Open `http://<printer-ip>/firmware-config` in a
-browser and turn on *SSH access*. Then connect with
-`ssh root@<printer-ip>` (the login is in the [SSH guide of the Extended
-Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/develop/docs/ssh_access.md))
-and run:
+Only for the first installation. It would overwrite your settings later.
+
+1. On the printer: *Settings → Maintenance → Advanced Mode*, turn it on and
+   restart the printer.
+2. Open `http://<printer-ip>/firmware-config` in a browser and turn on *SSH
+   access*. It is off by default.
+3. Connect with `ssh root@<printer-ip>`. The login is in the [SSH guide of the
+   Extended
+   Firmware](https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware/blob/develop/docs/ssh_access.md).
+4. Run:
 
 ```bash
 cd /home/lava/printer_data/config/extended/klipper
@@ -143,6 +169,9 @@ spool → lane motor → [staged sensor] → Y-merge → [toolhead sensor] → e
 * **T number**: the number of a filament in the G-Code. `T4` is filament 5 in
   OrcaSlicer. `tools: 4` in a lane means that this lane is T4. It is **not** the
   number of a toolhead.
+* **Parked toolhead**: another toolhead is picked up. If all four are in their
+  docks (`PARK_EXTRUDER`), the last one still counts as active. Klipper
+  Parallel does not preload it until you pick up another one.
 * **Tool change**: the change from one T number to the next. It is a toolhead
   swap, or a lane change if both lanes feed the same toolhead.
 
@@ -209,7 +238,8 @@ itself.
 
 1. `PARALLEL_STATUS`: is the lane `parked`? Then go on with step 3.
 2. It is `loaded`: load another lane of this toolhead, then the old one goes
-   back to its rest position. The toolhead has to be parked:
+   back to its rest position. Pick up another toolhead first
+   (`PICK_EXTRUDER1`), then
    `PARALLEL_HEAD_PREPARE HEAD=extruder LANE=b0 WAIT=1`. It is `staged`:
    `PARALLEL_LANE_PARK LANE=a0 WAIT=1`.
 3. Pull the old filament out and push the new one in, up to the rest
@@ -237,7 +267,7 @@ print:
 
 ```gcode
 SET_PRINT_PREFERENCES AUTO_REPLENISH_FILAMENT=0
-SET_PRINT_PREFERENCES END_UNLOAD_FILAMENT=0,0,0,0
+SET_PRINT_PREFERENCES END_UNLOAD_FILAMENT=[0,0,0,0]
 SET_PRINT_PREFERENCES FLOW_CALIBRATE_EXTRUDERS=0
 ```
 
@@ -262,10 +292,11 @@ starts without filament and ends with a
 | Problem | Look at |
 |---|---|
 | Klipper does not start | the message names the section and option. To start without Klipper Parallel, move `parallel.cfg` out of `extended/klipper/` |
-| `lane ... is in error state` | find the cause, move the filament to its rest position, then `PARALLEL_LANE_SET LANE=... STATE=parked` |
+| `lane ... is in error state`, also with `blocks the way to toolhead` | the filament stopped somewhere on its way, for example because a print was cancelled during a preload. Find the cause. With the toolhead parked, try `PARALLEL_LANE_PARK LANE=...`. If that does not work: move the filament back by hand, then `PARALLEL_LANE_SET LANE=... STATE=parked` |
 | Toolhead 1 is picked up, cut and loaded during the change | it was parked uncut. The plan is missing: slicer script with `--replace-t`? |
 | Every change is slow | the header of the processed file says how many changes are toolhead swaps (needs `--printer-cfg`, see [OrcaSlicer](Parallel_Slicer.md#1-turn-on-the-script)). Put colours that follow each other on different toolheads |
 | The swap waits for heat | increase `preheat_time` |
+| `the heaters were turned off` | somebody sent `TURN_OFF_HEATERS` during a preload, also the end of a print. The preload stops, nothing heats again by itself |
 | `T4 mapped to lanes ... and ...` | two lanes have the same number in `tools:` |
 | A T number uses the wrong lane | `tools:` in the lane, or `PARALLEL_MAP T=4 LANE=b0` for one print |
 

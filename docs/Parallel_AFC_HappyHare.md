@@ -29,7 +29,7 @@ tool_changes: parallel      # or: framework (the default)
 |---|---|---|
 | Tool change by | Klipper Parallel | AFC / Happy Hare, as before |
 | During the print | the parked toolhead is unloaded and loaded completely | the next filament moves up to the hub |
-| What you gain | the whole unload and load | the way to the hub |
+| What you gain | the whole unload and load | the way to the hub, [little with AFC](#2-afc-files-to-check-configafc) |
 | Use it if | filaments are on two or more toolheads, for example an MMU on one and single spools on the others | all filaments go through one toolhead, or for a first test |
 | Slicer script | with `--replace-t` | without `--replace-t` |
 | Machine G-code ([files](Parallel_Slicer.md#which-one-do-i-need)) | set A | AFC: set B, Happy Hare: set C |
@@ -48,9 +48,11 @@ See
 
 ### 1. Install
 
-* Flash the image with AFC (`U1_extended-afc-parallel_...`). Open
+* Flash the image with AFC (`U1_extended-afc-parallel_...`). Turn on
+  *Settings → Maintenance → Advanced Mode* on the printer and restart it. Open
   `http://<printer-ip>/firmware-config` and turn on *Enable
-  AFC-Klipper-Add-On Plugin* under *Snapmaker Components*.
+  AFC-Klipper-Add-On Plugin* under *Snapmaker Components*. Every new firmware
+  image turns it off again.
 * Set AFC up with the [AFC guide for the
   U1](https://afcproject.dev/initial-startup/01-overview.html#snapmaker-u1)
   until `T0`, `T1` and so on work without Klipper Parallel.
@@ -69,6 +71,12 @@ See
 Nothing else has to be changed. Lane numbers have to be different in every
 unit: the second Box Turtle has `lane5` to `lane8`.
 
+**`load_to_hub`:** AFC moves every new filament to 65 mm before the hub and
+leaves it there (`load_to_hub: True`, the default). Klipper Parallel starts from
+there and never pushes a lane into a hub that another lane uses. It also means
+that `tool_changes: framework` has only these few centimeters left to
+save. The big gain needs `tool_changes: parallel`.
+
 ### 3. Klipper Parallel files
 
 In `parallel.cfg` choose `lanes/u1-afc.cfg`. The example has two Box
@@ -82,7 +90,7 @@ tools: 4                                       # the same T number as in AFC
 driver: afc
 afc_lane: lane5                                # [AFC_stepper lane5]
 staged_sensor: attr:AFC_hub Turtle_2:state     # [AFC_hub Turtle_2]
-staged_distance: 200                           # dist_hub + about 50
+staged_distance: 200                           # dist_hub + 65 + some reserve
 staged_offset: -30                             # stop BEFORE the shared hub
 load_distance: 1755                            # afc_bowden_length + 30
 ```
@@ -158,6 +166,10 @@ older. Happy Hare 4.2.0 starts with it, because Klipper Parallel supplies a
 function that is missing there. There is no firmware image with Happy Hare,
 you have to install it on the printer yourself.
 
+Run `touch /oem/.debug` on the printer **before** you install it. Without it,
+the U1 removes all changes to its system at the next restart. A firmware
+update removes Happy Hare and this file: do both again.
+
 ### 1. Does my MMU work?
 
 | Type | Examples | |
@@ -220,7 +232,6 @@ With several units the shared sensor is called `<unit>:mmu_shared_exit`.
   selected is not moved as long as its filament is loaded.
 * Filament types and temperatures come from the gate map if the slicer does
   not send them.
-* Load `[parallel_preload]` after `[mmu_server]` in Moonraker.
 * With `tool_changes: parallel`:
   * Happy Hare is told after every change what is loaded
     (`MMU_RECOVER GATE=.. LOADED=..`). It can watch one gate, so it only
@@ -316,7 +327,7 @@ The feeders of the other toolheads: toolhead 0 is `left`, channel 1. Toolhead
 With the toolhead of the MMU picked up, the axes homed, and filament in it:
 
 ```gcode
-M109 S220              ; some cutters need a hot nozzle for the retract
+M109 S220              ; a cutter macro also moves the extruder
 PARALLEL_CUT           ; cuts now
 PARALLEL_STATUS        ; shows "loaded=gate0 (cut)"
 ```
@@ -364,15 +375,22 @@ With Happy Hare 4, set up one unit per toolhead:
 The gate and sensor numbers go on from unit to unit, the numbers of the gear
 motors start again. Start with `lanes/u1-emu.cfg`, remove the spools of
 toolheads 2 and 3, and add one `[parallel_lane]` block per lane with a free T
-number. Set `idle_unload: cut` for every toolhead with a cutter.
+number.
+
+Set `idle_unload: cut` for every toolhead with a cutter, and change the `if` in
+`_PARALLEL_USER_TIP`, so that it cuts on all of them:
+
+```
+{% if params.HEAD in ["extruder1", "extruder2", "extruder3"] %}
+```
 
 The U1 limits how many toolheads heat at the same time. If changes wait for
 heat, increase `preheat_time`.
 
 ### The same with AFC
 
-Choose `tool_changes: parallel`, `idle_unload: cut`, and call `AFC_CUT` in
-`_PARALLEL_USER_TIP`.
+Choose `tool_changes: parallel` and `idle_unload: cut`, and call `AFC_CUT` in
+`_PARALLEL_USER_TIP`, with the same `if` for the toolheads that have a cutter.
 
 ## How AFC and Happy Hare know about the filament
 

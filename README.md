@@ -21,7 +21,8 @@ lane motors, is the worked example in this repository.
 > **not yet on a real U1**. Follow the [test plan](docs/Parallel_Testing.md).
 >
 > **Download for the U1:**
-> [firmware images](https://github.com/supercrossed/u1-klipper-parallel/releases)
+> [firmware images](https://github.com/supercrossed/u1-klipper-parallel/releases).
+> Use v0.1.2 or newer: the older images can not preload a toolhead.
 
 ## About: what happens during a print
 

@@ -31,7 +31,8 @@ a pencil.
 
 The firmware image already has this folder in
 `/usr/local/share/klipper-parallel/config/parallel`. Copy it and put the main
-file one level up, where the firmware includes it by itself:
+file one level up, where the firmware includes it by itself. Only for the
+first installation, it would overwrite your settings after an update:
 
 ```
 cd /home/lava/printer_data/config/extended/klipper
@@ -45,7 +46,7 @@ Then edit the files in Fluidd or Mainsail, restart Klipper and run
 
 ## Tune a preload
 
-1. Toolhead parked, filament ready: `PARALLEL_TEST_PREPARE T=4 MATERIAL=PETG TEMP=245`
+1. Printer idle, toolhead parked, filament ready: `PARALLEL_TEST_PREPARE T=4 MATERIAL=PETG TEMP=245`
 2. Change a value without a restart: `PARALLEL_TUNE MATERIAL=PETG LOAD_TEMP=235 GRIP_DISTANCE=25`
 3. Try again. When it is good, copy the values into `user/materials.cfg`.
 

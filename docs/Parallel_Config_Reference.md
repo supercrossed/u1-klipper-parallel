@@ -47,7 +47,8 @@ section name, or one of these:
 
 * `switch:<object>` (filament sensor wrapper)
 * `attr:<object>:<attribute>`
-* prefix `!` to invert, eg `!switch:filament_switch_sensor foo`
+* prefix `!` to invert, eg `!my_sensor` or
+  `!switch:filament_switch_sensor foo`
 
 ## [parallel_lanes]
 
@@ -163,4 +164,8 @@ when to change them: [Materials](Parallel_Materials.md#options).
 | Option | Default | Description |
 |---|---|---|
 | `enable` | True | process every uploaded G-Code file |
-| `options` | `--lookahead 1` | post-processor command line options |
+| `options` | `--lookahead 1` | [options of the slicer script](Parallel_Slicer.md#all-options-of-the-script). A wrong option is an error when Moonraker starts |
+| `timeout` | 900 | max seconds for one file. Moonraker's own limit of 20 s is too short for large files |
+
+The order of `[parallel_preload]` and Happy Hare's `[mmu_server]` does not
+matter.

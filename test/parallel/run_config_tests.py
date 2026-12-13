@@ -35,6 +35,10 @@ import stepper
 def load_config_prefix(config):
     res = stepper.PrinterStepper(config)
     config.get_printer().load_object(config, 'force_move')
+    def set_loaded(loaded):
+        res.tool_loaded = loaded
+    res.set_tool_loaded = lambda gcmd: set_loaded(True)
+    res.set_tool_unloaded = lambda gcmd: set_loaded(False)
     return res
 """,
     'fake_sensor.py': """
@@ -55,6 +59,14 @@ class Sensor:
 def load_config(config):
     return Sensor(config)
 """}
+# In batch mode every extruder counts as hot enough
+STUBS['cold_heater.py'] = """
+def load_config(config):
+    printer = config.get_printer()
+    def ready():
+        printer.lookup_object('extruder').get_heater().can_extrude = False
+    printer.register_event_handler('klippy:ready', ready)
+"""
 STUBS['mmu_stepper.py'] = STUBS['AFC_stepper.py']
 STUBS['filament_feed.py'] = """
 def load_config_prefix(config):
@@ -173,6 +185,16 @@ def emu_on_toolhead_2(cfgdir):
     with open(os.path.join(ROOT, 'docs', 'Parallel_AFC_HappyHare.md'),
               encoding='utf-8') as f:
         assert SPOOL1 in f.read(), "the guide has another spool1"
+
+COLD_CUT = """
+[cold_heater]
+[gcode_macro _PARALLEL_USER_TIP]
+gcode:
+    {action_respond_info("CUT AT %s" % printer.extruder.target)}
+[gcode_macro SHOW_TARGET]
+gcode:
+    {action_respond_info("HEATER BACK AT %s" % printer.extruder.target)}
+"""
 
 # "One AFC unit, single spools on the others" in the same guide
 def afc_one_unit(cfgdir):
@@ -524,6 +546,12 @@ def main():
                       + [l.replace('T=1', 'T=2').replace('0,1,0', '0,2,1')
                          for l in lines]
                       + ['PARALLEL_TOOL_CHANGE T=1'] + END, mcus)
+                # A cut before the first print move heats and cools down again
+                t.run(layout + ' (cut while cold)',
+                      t.prepare(layout, mode, COLD_CUT),
+                      ['G28', 'PARALLEL_CUT', 'SHOW_TARGET'], mcus,
+                      r'(?s)^(?!.*Traceback|.*Unknown command)'
+                      r'.*CUT AT [12]\d\d\..*HEATER BACK AT 0\.')
             if layout == 'u1-afc':
                 t.run(layout + ' (AFC changes the tools)', t.prepare(layout),
                       BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,

@@ -28,6 +28,10 @@ MS = 'MANUAL_STEPPER STEPPER=ms_lane '
 E1 = 'BG_EXTRUDER_MOVE EXTRUDER=extruder1 ALLOW_COLD=1 '
 LONG = ['G4 P500'] * 40
 TAIL = ['G1 X100 Y100 F3000', 'G1 X150 Y150', 'G4 P4000']
+# The lane as a G-Code axis: a long move of its own, then moves together with
+# the print head while the first one still runs
+AXIS = ['M83', 'G1 X100%s F3000', 'G1 Y100', 'G1 X10', 'G1 Y10', 'G1 X100%s',
+        'G1 X10']
 
 # name: (lines in the middle of the print, lines behind it, reference,
 #        toolhead stream identical?, {step pin: (mm, steps per mm)})
@@ -65,6 +69,14 @@ CASES = collections.OrderedDict([
      ([BG, MS + 'BG=1 MOVE=-200 SPEED=50', E1 + 'DISTANCE=-40 SPEED=20'],
       TAIL, 'reference2', True,
       {'PH1': (600., LANE), 'PG1': (-200., LANE), 'PC1': (-40., EXTRUDER)})),
+    ('reference axis',
+     ([l.replace('%s', '') for l in AXIS], LONG, None, None, {})),
+    ('G-Code axis, alone and with the head',
+     ([AXIS[0], 'BG_STEPPER STEPPER=lane_a GCODE_AXIS=A LIMIT_VELOCITY=100'
+       ' LIMIT_ACCEL=5000', 'G1 A50 F600', AXIS[1] % (' A55',)] + AXIS[2:5]
+      + [AXIS[5] % (' A60',), AXIS[6], 'BG_STEPPER STEPPER=lane_a GCODE_AXIS='],
+      LONG, 'reference axis', True,
+      {'PH1': (60., LANE)})),
     # Control experiments: stock commands do disturb the print
     ('stock MANUAL_STEPPER SYNC=0',
      ([MS + 'MOVE=600 SPEED=80 SYNC=0'], [], 'reference', False,

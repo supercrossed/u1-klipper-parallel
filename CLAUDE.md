@@ -106,7 +106,10 @@ reaches it. Klipper Parallel follows that rule directly.
 4. `prepare_next()` starts the preloads for the next tools of the plan.
 
 State that survives a restart (`parallel_lanes.json`): lane states,
-`head.needs_prime` (new filament, has to be purged), `head.cut`.
+`head.needs_prime` (new filament, has to be purged), `head.needs_grip` (the
+filament is at the toolhead sensor, but the extruder gears do not have it yet),
+`head.cut`, `head.pulled` (how far an aborted unload got), `head.residue`,
+`lane.in_path` (between merge and toolhead). A lane is only ready if it is `loaded` **and** not `needs_grip`.
 
 `idle_unload` per head: `retract` (hot, while parked), `cut` (cut before
 parking, then pulled cold), `none`. The cut is the macro
@@ -142,6 +145,22 @@ parked, and its runout monitoring is off during that time.
 * **TMC drivers:** on the first enable Klipper reads the phase offset after
   `toolhead.wait_moves()`, which stops the print. Every motor that moves in
   the background needs `pm.avoid_enable_stall(stepper)`.
+* `MCU_stepper.set_stepper_kinematics()` calls `self.set_trapq()`. The guard of
+  a lease (`StepperLease._make_guard`) must let our own calls pass
+  (`in_call`).
+* Stand-ins in `sim_harness.py` have to behave like the real object, also in
+  what they call themselves. Batch mode never waits. Anything that can wait for
+  itself needs a case in `test_real_stepper.py`.
+* A `BG_STEPPER` G-Code axis may only write to the trapq while nothing of its
+  own is `pending`.
+* The U1 keeps a toolhead as the active extruder after `PARK_EXTRUDER`
+  (`ParallelHead.is_parked()`), and its start macro picks up every toolhead
+  before the first `PARALLEL_TOOL_CHANGE`. So the first change of a print is
+  never a "noop" (`_use_active_lane`).
+* Heater requests of others always win: `note_heater_request`,
+  `note_heaters_off`. `cool_to()` never heats.
+* Moonraker creates its components in random order. Anything that depends on
+  another one belongs into `component_init()`.
 * `[manual_stepper]` on current Klipper shares its trapq with us. After a
   background move `commanded_pos` has to be right, or the next stock move
   starts at the wrong position and Klipper shuts down.
@@ -158,6 +177,21 @@ parked, and its runout monitoring is off during that time.
   unloaded: `FrameworkCompat._mirror` copies it every second.
   `lane.framework_loaded` tells an unload by the framework from "unloaded"
   that we told Happy Hare ourselves.
+* An operation can be aborted in every phase (`CANCEL_PRINT`), and the next
+  print starts from there, also after a restart. The mirror must not turn a
+  `LANE_ERROR` of ours into "loaded".
+* A framework syncs its lane motor when it is told "loaded". So
+  `_push_into_head` tells it **before** `load_gcode`, and
+  `_follows_extruder()` says if we still have to move the lane.
+* AFC `load_to_hub` (default on): a lane rests 65 mm before the hub, not in its
+  lane. AFC's `dist_hub` is the way to this place, not to the hub sensor. Distances go through `rest_offset` / `_staged_point()`, and AFC's
+  `loaded_to_hub` has to be right after every move of ours (`note_parked`).
+* Happy Hare watches the sensors of **all** gates during a print. Every
+  operation that moves a lane mutes them (`note_moving`), from
+  `LaneOp.begin_lane` to half a second after its end.
+* Standby temperature only if the print temperature is known, or nothing heats
+  the toolhead again. `PAUSE` of the U1 stores the targets, also ours
+  (`note_paused_heat`).
 * `prepare()` follows the plan: it never throws out the lane that a toolhead
   prints next. The slicer script may ask for a later one
   (`ScriptPrepareTest`).
@@ -171,6 +205,7 @@ parked, and its runout monitoring is off during that time.
 | Test | Command |
 |---|---|
 | simulation and unit tests | `for t in test/parallel/test_*.py; do python3 $t; done` |
+| the engine with the real `MCU_stepper` and C helper (part of the line above) | `python3 test/parallel/test_real_stepper.py` |
 | **batch proof**: every step of X, Y, Z, E is identical with background motion | `python3 test/parallel/run_batch_tests.py` |
 | every lane layout and example loads, macros run | `python3 test/parallel/run_config_tests.py` |
 | the last two in another Klipper | add `--klipper <checkout of Klipper3d/klipper>` |
@@ -180,7 +215,7 @@ Which test for which change:
 
 | You changed | Run |
 |---|---|
-| engine, manual stepper, background stepper | `test_parallel.py`, `test_manual.py`, batch proof in **both** Klipper versions |
+| engine, manual stepper, background stepper | `test_parallel.py`, `test_real_stepper.py`, `test_manual.py`, batch proof in **both** Klipper versions |
 | lanes, tool change, cutting | `test_lanes.py`, `test_compat.py` (`HappyHareParkedHeadTest` is the reference setup, `test_cube` the test print, `test_three_mmus` an MMU on three heads) |
 | AFC / Happy Hare code | `test_compat.py`, `run_happy_hare_test.py` |
 | materials, preheating | `test_material.py` |
@@ -242,7 +277,9 @@ and waits return immediately). Use the simulation harness for those.
 
 ## Status / what is open
 
-* v0.1.1-alpha, December 2026.
+* v0.1.2-alpha in `main`, December 2026. v0.1.0 and v0.1.1 could not preload on
+  a real printer: a lease waited for itself. The simulation had a simplified
+  stepper and batch mode skips every wait, so no test showed it.
 
 | What | State |
 |---|---|

@@ -170,7 +170,7 @@ print moves as an extra axis, `G1 X100 Y50 E2 A10`. Register the letter with
 `BG_STEPPER STEPPER=<name> GCODE_AXIS=A`. The slicer script can write these
 moves for you with `--spread-axis`. The extra axis never slows the print. If
 a print move is too fast for the lane, the rest of the way is added to the
-next moves.
+next moves, or done at the end with `GCODE_AXIS=`.
 
 ## Safety
 

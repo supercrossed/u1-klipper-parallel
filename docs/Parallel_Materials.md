@@ -21,8 +21,8 @@ in two files of the config folder:
 Steps 1 to 5 run during the print. Only step 6 takes print time.
 
 **Toolhead with a filament cutter** (`idle_unload: cut`): the toolhead cuts
-just before it is parked. Step 1 is then done cold, `unload_temp` is not used.
-See
+just before it is parked. Step 1 is then done cold. `unload_temp` is only used
+if it has to cut with a cold nozzle, for example at the start of a print. See
 [One MMU on one toolhead](Parallel_AFC_HappyHare.md#one-mmu-on-one-toolhead-with-a-filament-cutter).
 
 ## Where the temperatures come from
@@ -40,8 +40,13 @@ The tuning values follow the same idea: first the section of the filament
 type, then `[parallel_material default]`, then the `[parallel_head]`.
 "PLA-CF" and "PLA Silk" use the PLA section if they have none of their own.
 
-A temperature command in the print file always wins over a background
-temperature.
+A temperature command in the print file or from you always wins over a
+background temperature.
+
+* **Pause:** the time to the next swap stands still, and no toolhead is
+  preheated. A preload that already runs is finished.
+* **`TURN_OFF_HEATERS`** (end of a print, idle timeout): a running preload
+  stops with an error, and nothing heats again by itself.
 
 ## Options
 
@@ -61,7 +66,7 @@ purge_length: 70
 | `print_temp` | print temperature if nobody sends one | |
 | `load_temp` | temperature to push the new filament in | it grinds or clicks: higher |
 | `unload_temp` | temperature to pull the old one out | long strings or a thick tip: lower. It does not come out: higher |
-| `standby_temp` | temperature while the toolhead waits | it oozes: lower. Preheating takes too long: higher |
+| `standby_temp` | temperature while the toolhead waits. Not used if the print temperature is unknown | it oozes: lower. Preheating takes too long: higher |
 | `preheat_time` | seconds before the swap to start heating | the swap waits for the heater: more. It oozes before the swap: less |
 | `preload_lead_time` | load at most this many seconds before the swap, 0 = as early as possible | soft or moisture sensitive filament |
 | `unload_distance` | how far the extruder pulls the old filament back | it stays in the gears: more. Lane on a U1 feeder: it has to leave the Y-merge |
@@ -73,11 +78,19 @@ purge_length: 70
 
 ## Try values without a restart
 
-1. Print something with another toolhead, or keep the printer idle.
+1. Keep the printer idle, with the toolhead of the lane parked.
 2. Preload a lane and look at the result:
 
    ```gcode
    PARALLEL_TEST_PREPARE T=4 MATERIAL=PETG TEMP=245
+   ```
+
+   This command waits until the lane is loaded, so it would stop a running
+   print. While another toolhead prints, use these two instead:
+
+   ```gcode
+   PARALLEL_SET_MATERIAL T=4 MATERIAL=PETG TEMP=245
+   PARALLEL_PREPARE T=4 NOW=1
    ```
 3. Change a value. It is used at once, until the next restart:
 
