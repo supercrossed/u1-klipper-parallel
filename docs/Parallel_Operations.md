@@ -106,7 +106,7 @@ knows only **T numbers**: `T4` is one lane, and the config says which one.
   parked.
 * **Its toolhead is printing:** bring the lane up to the Y-merge.
 
-`PARALLEL_TOOL_CHANGE T=4` then has three possible ways:
+`PARALLEL_TOOL_CHANGE T=4` then has four possible ways:
 
 | Situation | What happens | Counted as |
 |---|---|---|
@@ -127,10 +127,10 @@ before the print and adds a few lines:
 
 | Line in the file | Where | What the printer does with it |
 |---|---|---|
-| `PARALLEL_SET_SEQUENCE SEQ=0,3,0,5` | start | knows every tool change of the print, in order |
-| `PARALLEL_SET_MATERIAL T=3 MATERIAL=PETG TEMP=245` | start | knows filament type and temperature of every T number |
-| `PARALLEL_TOOL_ETA T=3 ETA=120` | several times | knows that T3 is needed in about 120 seconds, for preheating |
-| `PARALLEL_TOOL_CHANGE T=3` | instead of `T3` | changes to that lane, then looks for the next ones |
+| `PARALLEL_SET_SEQUENCE SEQ=0,4,0,5` | start | knows every tool change of the print, in order |
+| `PARALLEL_SET_MATERIAL T=4 MATERIAL=PETG TEMP=245` | start | knows filament type and temperature of every T number |
+| `PARALLEL_TOOL_ETA T=4 ETA=120` | several times | knows that T4 is needed in about 120 seconds, for preheating |
+| `PARALLEL_TOOL_CHANGE T=4` | instead of `T4` | changes to that lane, then looks for the next ones |
 
 After every change the printer looks at the rest of the list. For **each**
 toolhead it finds the lane that is needed next. If that lane is not loaded and
@@ -140,8 +140,8 @@ swap, the toolhead heats up.
 ### What you see in the console
 
 ```
-parallel: T3 is next for extruder1, preloading gate1 (swap in about 340 s)
-parallel: T3 is ready in extruder1 after 95 s
+parallel: T4 is next for extruder1, preloading gate1 (swap in about 340 s)
+parallel: T4 is ready in extruder1 after 95 s
 parallel: cutting gate1 in extruder1
 ```
 

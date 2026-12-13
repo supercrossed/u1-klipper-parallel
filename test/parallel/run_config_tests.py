@@ -174,6 +174,19 @@ def emu_on_toolhead_2(cfgdir):
               encoding='utf-8') as f:
         assert SPOOL1 in f.read(), "the guide has another spool1"
 
+# "One AFC unit, single spools on the others" in the same guide
+def afc_one_unit(cfgdir):
+    with open(os.path.join(ROOT, 'docs', 'Parallel_AFC_HappyHare.md'),
+              encoding='utf-8') as f:
+        guide = f.read()
+    guide = guide[guide.index('### One AFC unit, single spools'):]
+    fn = os.path.join(cfgdir, 'parallel', 'lanes', 'u1-afc.cfg')
+    with open(fn) as f:
+        text = f.read()
+    text = text[:text.index('[parallel_lane lane5]')]
+    with open(fn, 'w') as f:
+        f.write(text + re.search(r'(?s)```ini\n(.*?)```', guide).group(1))
+
 ######################################################################
 # Machine G-code for OrcaSlicer (config/parallel/orcaslicer)
 ######################################################################
@@ -515,6 +528,15 @@ def main():
                 t.run(layout + ' (AFC changes the tools)', t.prepare(layout),
                       BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,
                       "only staged by Klipper Parallel")
+                cfg = t.prepare(layout, mode, '[filament_feed left]\n'
+                                '[filament_feed right]\n[fake_sensor]\nnames:')
+                afc_one_unit(os.path.dirname(cfg))
+                t.run(layout + ' (one unit, single spools)', cfg,
+                      BEGIN + MATERIALS + [loaded('lane1')]
+                      + ['PARALLEL_TOOL_CHANGE T=%d' % (i,)
+                         for i in (4, 0, 5, 6, 0)] + END, mcus,
+                      r'(?s)^(?!.*Traceback|.*Unknown command)'
+                      r'.*current T0, fast changes [45], inline 0\)')
         if opts.only in 'orcaslicer' and not opts.klipper:
             t.failed += test_simple_start()
             test_slicer_gcode(t)

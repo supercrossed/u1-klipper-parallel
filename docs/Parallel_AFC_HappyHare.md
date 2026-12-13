@@ -94,6 +94,48 @@ Lane with its own tube to the toolhead (`hub: direct`): leave out
 `staged_sensor`, set `staged_offset: 0` and let it wait a bit before the
 toolhead.
 
+### One AFC unit, single spools on the others
+
+The example: `Turtle_1` on toolhead 0 with T0 to T3, one spool on each other
+toolhead. Set `tool_changes: parallel`. In `lanes/u1-afc.cfg` replace `lane5`
+to `lane8` by:
+
+```ini
+[parallel_lane spool1]
+head: extruder1
+tools: 4
+driver: u1_feeder
+feeder: left
+channel: 0
+initial_state: loaded
+
+[parallel_lane spool2]
+head: extruder2
+tools: 5
+driver: u1_feeder
+feeder: right
+channel: 0
+initial_state: loaded
+
+[parallel_lane spool3]
+head: extruder3
+tools: 6
+driver: u1_feeder
+feeder: right
+channel: 1
+initial_state: loaded
+```
+
+Every T number may be used only once. The spool on toolhead 1 is T4 here, not
+T1, because the AFC unit already has T1. In OrcaSlicer these are 7 extruders:
+1 to 4 are the AFC lanes, 5 to 7 the spools.
+
+The unit is on another toolhead? Change `head:` of its lanes, and give the
+free toolhead a spool block. The feeder of toolhead 0 is `left`, channel 1.
+
+In `AFC_Hardware.cfg`, keep the U1 feeder lines for the toolheads with a
+spool.
+
 ### 4. Things to know
 
 * AFC's `T0`, `T1`, ... stay AFC commands. Klipper Parallel swaps toolheads with

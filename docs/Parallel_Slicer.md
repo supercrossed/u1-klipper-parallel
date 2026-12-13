@@ -81,7 +81,7 @@ whole file. The files are also on the printer, in `parallel/orcaslicer/`.
 
 | | A: Klipper Parallel | B: AFC | C: Happy Hare |
 |---|---|---|---|
-| `tool_changes` in `user/variables.cfg` | `parallel` | `framework` | `framework` |
+| `tool_changes` in `user/variables.cfg` | `parallel` (has no effect on own lane motors and U1 feeders) | `framework` | `framework` |
 | Script (step 1) | with `--replace-t` | without `--replace-t` | without `--replace-t` |
 | Machine start G-code, **standard** | [u1-parallel-start](../config/parallel/orcaslicer/u1-parallel-start.gcode) | [u1-afc-start](../config/parallel/orcaslicer/u1-afc-start.gcode) | [u1-happy-hare-start](../config/parallel/orcaslicer/u1-happy-hare-start.gcode) |
 | or **simple** | [u1-parallel-start-simple](../config/parallel/orcaslicer/u1-parallel-start-simple.gcode) | [u1-afc-start-simple](../config/parallel/orcaslicer/u1-afc-start-simple.gcode) | [u1-happy-hare-start-simple](../config/parallel/orcaslicer/u1-happy-hare-start-simple.gcode) |
@@ -180,7 +180,9 @@ SM_PRINT_AUTO_FEED EXTRUDER=0
 SM_PRINT_FLOW_CALIBRATE EXTRUDER=0
 ```
 
-Leave the `;` for toolheads with an MMU or with more than one lane.
+Leave the `;` for toolheads with an MMU or with more than one lane. The
+calibration only runs if it is turned on for that toolhead, see [Settings of
+the U1](Parallel_U1_Setup.md#7-settings-of-the-u1).
 
 With `u1-parallel-start-simple` write the toolheads into
 `user/print_start.cfg` instead: `variable_spool_toolheads: [0]`.
@@ -348,6 +350,7 @@ Which toolhead prints which T number is in your lane layout (`tools:`):
 | `u1-steppers.cfg`, `u1-native-plus-stepper.cfg` | 8 | T0, T4 | T1, T5 | T2, T6 | T3, T7 |
 | `u1-emu.cfg` | 7 | T0 | T1, T4, T5, T6 | T2 | T3 |
 | `u1-afc.cfg` | 8 | T0 to T3 | T4 to T7 | | |
+| `u1-afc.cfg`, [one unit and spools](Parallel_AFC_HappyHare.md#one-afc-unit-single-spools-on-the-others) | 7 | T0 to T3 | T4 | T5 | T6 |
 | `u1-happy-hare.cfg` | 4 | T0 to T3 | | | |
 
 AFC also needs *Wipe tower type*: Type 2. Turn *Purge in prime tower* off if

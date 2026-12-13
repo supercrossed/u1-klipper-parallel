@@ -64,8 +64,8 @@ With AFC or Happy Hare this needs `tool_changes: parallel`. In the
    old filament out, park `a1`, bring `b1` to the toolhead, push it into the
    gears, cool down.
 3. Tune the values, see [Materials](Parallel_Materials.md).
-4. Repeat it during a print with toolhead 0: `PARALLEL_PREPARE T=5 NOW=1`. The
-   print goes on, and the U1 does not stop because of missing filament.
+4. Load `a1` again: `PARALLEL_PREPARE T=1 WAIT=1`. Then repeat step 2 during a
+   print with toolhead 0: `PARALLEL_PREPARE T=5 NOW=1`. The print goes on, and the U1 does not stop because of missing filament.
 5. After the print, with the axes homed: `PARALLEL_TOOL_CHANGE T=5`. It only
    swaps the toolhead and purges. `PARALLEL_STATUS` shows one fast change.
 
@@ -92,7 +92,7 @@ toolhead 1 (`u1-emu.cfg`: lane `gate0` = T1, `gate1` = T4):
 
 ## 7. When something fails
 
-* Take the filament out of a lane and prepare it. With a sensor at the lane,
+* Take the filament out of a lane and prepare it. With a `gate_sensor`,
   the error is `no filament at gate` and the toolhead keeps its old filament.
   Without one, the lane goes to `error` after a few tries.
 * Cancel a print while a toolhead is being prepared. All motors stop, the

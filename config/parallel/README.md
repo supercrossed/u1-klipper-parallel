@@ -5,13 +5,13 @@ a pencil.
 
 | File | What it is |
 |---|---|
-| `parallel.cfg` ✏️ | Main file. Pick **one** lane layout here |
+| `parallel.cfg` ✏️ | Main file for the U1. Pick **one** lane layout here |
 | `user/variables.cfg` ✏️ | When and how lanes are preloaded, purge, tip shaping, waiting |
 | `user/materials.cfg` ✏️ | Per filament type: temperatures, preheat time, distances, speeds, purge length |
 | `user/hooks.cfg` ✏️ | Your own G-Code before / after a swap, for the purge and for your filament cutter |
 | `user/print_start.cfg` ✏️ | The print start of the U1 as a macro. Only used with the `*-start-simple.gcode` files |
 | `lanes/*.cfg` ✏️ | Motors, sensors and distances of your MMU. Only the layout you picked |
-| `orcaslicer/*.gcode` | Machine G-code to copy into OrcaSlicer: for Klipper Parallel, AFC or Happy Hare. Which one: `docs/Parallel_Slicer.md` |
+| `orcaslicer/*.gcode` | Machine G-code to copy into OrcaSlicer: for Klipper Parallel, AFC or Happy Hare, the start G-code as a standard and a simple version. Which one: `docs/Parallel_Slicer.md` |
 | `core/u1-heads.cfg` | The four U1 toolheads and the tool change |
 | `core/macros.cfg` | The macros that use your settings |
 | `examples/manual-stepper.cfg` | No MMU: move any motor during a print |

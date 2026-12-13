@@ -2,8 +2,8 @@ SET_PRINT_AUTO_BED_LEVELING ENABLE=1
 SET_TIME_LAPSE_CAMERA ENABLE=1
 ;===== Snapmaker U1, Klipper Parallel does the tool changes =====
 ; Machine start G-code. Based on the U1 profile of OrcaSlicer, 20260128.
-; Use it with "tool_changes: parallel", also if the lanes belong to AFC or
-; Happy Hare. The slicer script needs --replace-t.
+; The slicer script needs --replace-t. If the lanes belong to AFC or Happy
+; Hare, set "tool_changes: parallel".
 PRINT_START
 DEFECT_DETECTION_START
 SET_PRINT_STATS_INFO TOTAL_LAYER={total_layer_count} CURRENT_LAYER=0

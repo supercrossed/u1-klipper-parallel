@@ -18,7 +18,7 @@ Find your hardware here. The row has every choice you make in this guide.
 | **Happy Hare MMU (EMU) on one toolhead, single spools on the others** | without AFC | `u1-emu.cfg` | `parallel` | set A, `--replace-t` |
 | Happy Hare MMUs on several toolheads | without AFC | `u1-emu.cfg`, [more lanes](Parallel_AFC_HappyHare.md#mmus-on-several-toolheads) | `parallel` | set A, `--replace-t` |
 | AFC units (Box Turtle) on two or more toolheads | with AFC | `u1-afc.cfg` | `parallel` | set A, `--replace-t` |
-| AFC unit on one toolhead, single spools on the others | with AFC | `u1-afc.cfg`, with the lanes of `Turtle_2` replaced by the `spool` blocks of `u1-emu.cfg` | `parallel` | set A, `--replace-t` |
+| AFC unit on one toolhead, single spools on the others | with AFC | `u1-afc.cfg`, [changed for one unit](Parallel_AFC_HappyHare.md#one-afc-unit-single-spools-on-the-others) | `parallel` | set A, `--replace-t` |
 | Own lane motors | without AFC | `u1-steppers.cfg` | not used | set A, `--replace-t` |
 | U1 feeders plus one lane motor per toolhead | without AFC | `u1-native-plus-stepper.cfg` | not used | set A, `--replace-t` |
 | AFC, all filaments on one toolhead | with AFC | `u1-afc.cfg` | `framework` | set B, without `--replace-t` |
@@ -266,6 +266,7 @@ starts without filament and ends with a
 | Toolhead 1 is picked up, cut and loaded during the change | it was parked uncut. The plan is missing: slicer script with `--replace-t`? |
 | Every change is slow | the header of the processed file says how many changes are toolhead swaps (needs `--printer-cfg`, see [OrcaSlicer](Parallel_Slicer.md#1-turn-on-the-script)). Put colours that follow each other on different toolheads |
 | The swap waits for heat | increase `preheat_time` |
+| `T4 mapped to lanes ... and ...` | two lanes have the same number in `tools:` |
 | A T number uses the wrong lane | `tools:` in the lane, or `PARALLEL_MAP T=4 LANE=b0` for one print |
 
 For a report, please send the output of `PARALLEL_STATUS` and

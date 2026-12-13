@@ -3,7 +3,8 @@ SET_TIME_LAPSE_CAMERA ENABLE=1
 ;===== Snapmaker U1, Klipper Parallel does the tool changes, simple =====
 ; Machine start G-code, short version. Homing, cleaning, bed mesh and the
 ; start line are in the macro START_PRINT_PARALLEL in user/print_start.cfg.
-; Use it with "tool_changes: parallel". The slicer script needs --replace-t.
+; The slicer script needs --replace-t. If the lanes belong to AFC or Happy
+; Hare, set "tool_changes: parallel".
 PRINT_START
 SET_PRINT_STATS_INFO TOTAL_LAYER={total_layer_count} CURRENT_LAYER=0
 ; Keep both lines, or OrcaSlicer adds its own heating and waiting

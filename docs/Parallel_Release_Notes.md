@@ -9,7 +9,7 @@ before you print.
 
 * **Simple print start for the U1.** OrcaSlicer calls one macro, homing,
   cleaning and bed mesh are in `user/print_start.cfg` on the printer. The long
-  start G-code, like Snapmaker ships it, is still there. Take one of the two
+  start G-code, based on the one of Snapmaker, is still there. Take one of the two
 * Fixed: the slicer script could throw a lane out of a parked toolhead
   although the next change needed it
 * Fixed: an `MMU_UNLOAD` or an unload by AFC was not noticed if Klipper

@@ -80,7 +80,7 @@ reaches it. Klipper Parallel follows that rule directly.
 | `klippy/extras/parallel_lane.py`, `parallel_head.py` | thin `load_config_prefix` shims for the sections |
 | `klippy/extras/parallel_compat.py` | runtime hooks: U1 defaults, AFC (`main`, December 2026) and Happy Hare (4.2.0, v3 fallback): staging credit for their next load, busy checks, filament data |
 | `scripts/parallel_preload.py` | slicer post-processor **and** Moonraker component (`load_component`) **and** chained Moonraker metadata wrapper (`--pp-chain`) |
-| `config/parallel/` | `parallel.cfg` (main file), `user/` (what users edit: variables, materials, hooks), `lanes/` (one per hardware layout), `core/` (U1 heads, macros), `orcaslicer/` (machine G-code: the standard U1 profile merged with Klipper Parallel, AFC, Happy Hare. `*-start-simple.gcode` calls the macros in `user/print_start.cfg` instead, both versions have to do the same), `examples/` (manual stepper, toolchanger with current Klipper) |
+| `config/parallel/` | `parallel.cfg` (main file), `user/` (what users edit: variables, materials, hooks, print_start), `lanes/` (one per hardware layout), `core/` (U1 heads, macros), `orcaslicer/` (machine G-code: the standard U1 profile merged with Klipper Parallel, AFC, Happy Hare. `*-start-simple.gcode` calls the macros in `user/print_start.cfg` instead, both versions have to do the same), `examples/` (manual stepper, toolchanger with current Klipper) |
 | `scripts/install_parallel.sh` | links the modules into a normal Klipper installation |
 | `scripts/u1/build_extended_mod.sh` | generates `overlays/mods/supercrossed/` for the extended firmware (additive files only, no patches) |
 | `scripts/u1/install_over_ssh.sh` | dev install onto a U1 running the extended firmware |
