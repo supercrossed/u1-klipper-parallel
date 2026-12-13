@@ -31,10 +31,19 @@ TAIL = ['G1 X100 Y100 F3000', 'G1 X150 Y150', 'G4 P4000']
 
 # name: (lines in the middle of the print, lines behind it, reference,
 #        toolhead stream identical?, {step pin: (mm, steps per mm)})
+# "waits": the same steps, but the head may stand still for longer before
+# the homing (current Klipper first finishes the moves that are queued)
 CASES = collections.OrderedDict([
     ('reference', ([], [], None, None, {})),
     ('reference2', ([], TAIL, None, None, {})),
     ('reference3', ([], TAIL + LONG, None, None, {})),
+    ('reference with homing', (['G28'], TAIL, None, None, {})),
+    ('homing during a background move',
+     ([BG, 'G28'], TAIL, 'reference with homing', 'waits',
+      {'PH1': (600., LANE)})),
+    ('homing while a parked head loads',
+     ([E1 + 'DISTANCE=-40 SPEED=20', 'G28'], TAIL, 'reference with homing',
+      'waits', {'PC1': (-40., EXTRUDER)})),
     ('BG_STEPPER', ([BG], [], 'reference', True, {'PH1': (600., LANE)})),
     ('BG_STEPPER AT=lookahead',
      ([BG + ' AT=lookahead'], [], 'reference', True, {'PH1': (600., LANE)})),
@@ -154,6 +163,18 @@ def step_streams(msgs):
             streams[pins[m.group(2)]].append(m.group(1) + m.group(3))
     return streams
 
+def longer_waits(ref, stream):
+    """Number of single steps that only come later, 999 if more differs"""
+    count = 0
+    wait_re = re.compile(r'queue_step interval=(\d+) count=1 add=0$')
+    for a, b in zip(ref, stream):
+        if a != b:
+            ma, mb = wait_re.match(a), wait_re.match(b)
+            if not ma or not mb or int(mb.group(1)) < int(ma.group(1)):
+                return 999
+            count += 1
+    return count if len(ref) == len(stream) else 999
+
 def net_steps(stream):
     direction, count = 1, 0
     for line in stream:
@@ -202,6 +223,12 @@ def main():
             identical = all(s[p] == results[ref][p] for p in TOOLHEAD)
             ok = identical == same
             info = ["print %s" % ("identical" if identical else "CHANGED",)]
+            if same == 'waits':
+                waits = [longer_waits(results[ref][p], s[p])
+                         for p in TOOLHEAD]
+                ok = max(waits) <= 1
+                if ok and not identical:
+                    info = ["steps identical, waits before the homing"]
             for pin, (mm, steps_per_mm) in moves.items():
                 moved = net_steps(s[pin]) / steps_per_mm
                 ok = ok and abs(moved - mm) < 0.01

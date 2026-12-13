@@ -31,6 +31,7 @@ tool_changes: framework
 | During the print | the next filament moves up to the hub | the parked head is unloaded and loaded completely |
 | What you gain | the way to the hub | the whole unload and load |
 | Slicer script | without `--replace-t` | with `--replace-t` |
+| Machine G-code ([files](Parallel_Slicer.md#which-one-do-i-need)) | the one for AFC or Happy Hare | the one for Klipper Parallel |
 | Works with | AFC, Happy Hare | AFC, Happy Hare 4 |
 
 **How much time does it save?** The big gain needs `parallel` and filaments
@@ -162,6 +163,10 @@ With several units the shared sensor is called `<unit>:mmu_shared_exit`.
 
 ### 4. Things to know
 
+* Happy Hare defines macros named `T0`, `T1`, ... The U1 has commands with the
+  same names for its heads, and Klipper would not start. Klipper Parallel
+  keeps both: `T1` is Happy Hare's tool 1, `T1 A0` is head 1. The macros of
+  the U1 use `T1 A0`.
 * Nothing is moved while Happy Hare is busy. The gate that Happy Hare has
   selected is not moved as long as its filament is loaded.
 * Filament types and temperatures come from the gate map if the slicer does

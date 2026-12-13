@@ -33,7 +33,7 @@
 # After the credit is consumed the lane is marked parked again from our
 # point of view and the framework owns it (it will mark it loaded).
 
-import logging
+import logging, re
 from . import parallel_lanes as pl
 from .parallel_material import normalize
 
@@ -187,6 +187,37 @@ def add_missing_toolhead_methods():
         if handler in self.step_generators:
             self.step_generators.remove(handler)
     cls.unregister_step_generator = unregister_step_generator
+
+TOOL_CMD_RE = re.compile(r"^T\d+$")
+
+def _is_macro(func):
+    return type(getattr(func, '__self__', None)).__name__ == 'GCodeMacro'
+
+def share_tool_commands(gcode):
+    """The U1 registers T0 to T3 for its four heads, Happy Hare defines
+    macros with the same names.  Klipper refuses to start with both.
+
+    Keep both: "T1" is the macro, "T1 A0" is the physical head.  The U1's
+    own macros and code use "T1 A0" for a head change (resume, print start,
+    flow calibration).  Called while the config is read: the extruders are
+    created after all other sections."""
+    register = gcode.register_command
+    def register_command(cmd, func, *args, **kwargs):
+        old = None
+        if func is not None and TOOL_CMD_RE.match(cmd):
+            old = gcode.ready_gcode_handlers.get(cmd)
+        if old is None or _is_macro(old) == _is_macro(func):
+            return register(cmd, func, *args, **kwargs)
+        macro, head = (old, func) if _is_macro(old) else (func, old)
+        def tool_command(gcmd):
+            if gcmd.get('A', None) == '0':
+                return head(gcmd)
+            return macro(gcmd)
+        logging.info("parallel_compat: %s is a macro, %s A0 the head", cmd,
+                     cmd)
+        register(cmd, None)
+        return register(cmd, tool_command, *args, **kwargs)
+    gcode.register_command = register_command
 
 class FrameworkCompat(object):
     name = ''

@@ -153,12 +153,35 @@ The Extended Firmware calls the macros `_PRINT_START_PARALLEL`,
 `_PRINT_END_PARALLEL` and `_CANCEL_PRINT_PARALLEL` by itself. Nothing to
 add.
 
-## 7. Slicer
+## 7. Settings of the U1
 
-Change the machine G-code and turn on the script that reads the tool
+The U1 has functions of its own that load or unload filament. Set this for
+heads with an MMU or with more than one lane:
+
+| Function | Set it to | Why |
+|---|---|---|
+| Unload the filament after the print | off for these heads | the U1 feeder would pull at the filament of the MMU |
+| Continue with another head after a runout (auto refill) | off | the U1 changes to another head, Klipper Parallel does not know about it |
+| Flow calibration | off for these heads | it needs a loaded filament before the print |
+
+You find them on the touch screen. Or once in the console, not during a
+print:
+
+```gcode
+SET_PRINT_PREFERENCES AUTO_REPLENISH_FILAMENT=0
+SET_PRINT_PREFERENCES END_UNLOAD_FILAMENT=0,0,0,0
+SET_PRINT_PREFERENCES FLOW_CALIBRATE_EXTRUDERS=0
+```
+
+The last line allows the calibration for head 0 only. Heads with several:
+`FLOW_CALIBRATE_EXTRUDERS=0,2`.
+
+## 8. Slicer
+
+Choose the machine G-code and turn on the script that reads the tool
 changes: [OrcaSlicer settings](Parallel_Slicer.md).
 
-## 8. Test
+## 9. Test
 
 Follow the [test plan](Parallel_Testing.md) before the first real print. It
 starts without filament and ends with a

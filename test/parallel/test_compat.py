@@ -12,6 +12,7 @@ import logging, os, sys, unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import sim_harness as sim
+from extras import parallel_compat
 from extras import parallel_lanes as pl
 from extras import parallel_motion as pmod
 from extras import parallel_sensor
@@ -743,6 +744,47 @@ class U1Test(unittest.TestCase):
         cfg = printer.objects['print_task_config'].print_task_config
         sim.run(printer, lambda p: mgr.set_sequence([0, 5]))
         self.assertEqual(cfg['extruder_map_table'][5], 0)
+
+class GCodeMacro(object):
+    def __init__(self, calls):
+        self.calls = calls
+    def cmd(self, gcmd):
+        self.calls.append('macro')
+
+class ToolCommandTest(unittest.TestCase):
+    """T1 of the U1's extruder and T1 of Happy Hare in one Klipper"""
+    class GCode(object):
+        def __init__(self):
+            self.ready_gcode_handlers = {}
+        def register_command(self, cmd, func, when_not_ready=False,
+                             desc=None):
+            if func is None:
+                return self.ready_gcode_handlers.pop(cmd, None)
+            if cmd in self.ready_gcode_handlers:
+                raise ValueError("already registered")
+            self.ready_gcode_handlers[cmd] = func
+    def check(self, order):
+        calls = []
+        funcs = {'macro': GCodeMacro(calls).cmd,
+                 'head': lambda gcmd: calls.append('head')}
+        gcode = self.GCode()
+        parallel_compat.share_tool_commands(gcode)
+        for name in order:
+            gcode.register_command('T1', funcs[name])
+        for params in ({}, {'A': '0'}, {'A': '1'}):
+            gcode.ready_gcode_handlers['T1'](params)
+        self.assertEqual(calls, ['macro', 'head', 'macro'])
+    def test_both_orders(self):
+        self.check(['macro', 'head'])
+        self.check(['head', 'macro'])
+    def test_other_commands_still_collide(self):
+        gcode = self.GCode()
+        parallel_compat.share_tool_commands(gcode)
+        for cmd, funcs in (('G28', (GCodeMacro([]).cmd, len)),
+                           ('T1', (len, max))):
+            gcode.register_command(cmd, funcs[0])
+            with self.assertRaises(ValueError):
+                gcode.register_command(cmd, funcs[1])
 
 if __name__ == '__main__':
     logging.basicConfig(level=logging.ERROR)

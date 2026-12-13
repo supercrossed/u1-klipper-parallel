@@ -17,6 +17,10 @@ import run_config_tests as rc
 import make_test_dict
 
 GATES = 5
+PARK = 'xy_park_position: 20, 20\ny_idle_position: 50\n'
+# virtual_sdcard.py of the U1 logs this on every computer but the printer
+NO_LAVA_RE = re.compile(r'Traceback (?:(?!Traceback)[\s\S])*?'
+                        r"PermissionError: .*'/home/lava.*'")
 
 def render_config(hh, dest, units):
     """Happy Hare's templates with its 'emu' test profile"""
@@ -104,6 +108,13 @@ def run_units(hh, tmp, units):
             f.write(lanes_of_units(units))
     with open(cfg) as f:
         text = re.sub(r'\[fake_sensor\]\n.*\n', '', f.read())
+    # The real U1 heads: T0 to T3 and PICK_EXTRUDER... are commands of the
+    # extruders, and Happy Hare defines macros with the names T0, T1, ...
+    text = re.sub(r'(?m)^\[gcode_macro (?:PICK|MOVE_TO_XY)_\w+\]\n'
+                  r'(?:(?!\[).*\n)*', '', text)
+    text = re.sub(r'(?m)^(\[extruder\d?\]\n)', r'\1' + PARK, text)
+    u1min = os.path.join(base, 'u1min.cfg')
+    edit(u1min, (r'^(\[extruder\d?\]\n)', r'\1' + PARK))
     with open(cfg, 'w') as f:
         f.write(text + '\n[pause_resume]\n[display_status]\n'
                 '[exclude_object]\n[virtual_sdcard]\npath: %s\n' % posix)
@@ -126,6 +137,7 @@ def run_units(hh, tmp, units):
     for tool in tools:
         lines += ['PARALLEL_TOOL_CHANGE T=%d' % (tool,),
                   'G1 X%d Y50 E1 F3000' % (50 + tool,)]
+    lines += ['T1 A0', 'T0 A0']         # heads, not Happy Hare tools
     mcus = ['unit%d_gate%d' % (u, i) for u in range(units)
             for i in range(GATES)]
     expect = r'extruder%d\): loaded=gate%d \(cut\) active=False'
@@ -135,7 +147,7 @@ def run_units(hh, tmp, units):
                               for i, (gate, tool) in enumerate(first)))
     with open(os.path.join(tmp, 'test.log'), encoding='utf-8',
               errors='replace') as f:
-        log = f.read()
+        log = NO_LAVA_RE.sub('', f.read())
     with open(os.path.join(tmp, 'mmu.log'), encoding='utf-8',
               errors='replace') as f:
         told = re.findall(r'> (MMU_RECOVER .*)', f.read())
@@ -148,6 +160,9 @@ def run_units(hh, tmp, units):
     checks = [
         ("Happy Hare was told what is loaded",
          told[start:start + len(want)] == want),
+        # The tool change above and "T1 A0" at the end
+        ("T1 A0 picks up the head",
+         len(re.findall(r'extruder -> extruder1$', log, re.M)) == 2),
         ("no error in klippy.log",
          'Traceback' not in log[log.find('start args:'):])]
     for name, ok in checks:

@@ -56,7 +56,8 @@ a preload. With thinner bands the change would have to wait.
 ## 2. Make the cube in OrcaSlicer
 
 1. Set up the printer profile as in [OrcaSlicer settings](Parallel_Slicer.md):
-   7 extruders, machine G-code, script with `--replace-t`.
+   7 extruders, script with `--replace-t`, and the machine G-code files
+   `u1-parallel-start` and `u1-parallel-change`.
 2. Choose filaments 1, 2, 5, 6 and 7 and give them the colours of your
    spools. All are PLA. Filaments 3 and 4 (T2, T3) are not used.
 3. Right-click the plate: *Add Primitive → Cube*. Scale it to
@@ -97,8 +98,8 @@ PARALLEL_SET_SEQUENCE SEQ=0,1,0,4,0,5,0,6 PREPARE=0
 | `same-head lane swaps` is not 0 | two bands that follow each other use the same head |
 | `unmapped` is not 0 | a tool is missing in the lane layout |
 | other tool numbers | filament number = tool + 1 |
-| only 1 tool change | the height ranges have no filament, or *Change filament G-code* is not empty |
-| T1 to T6 right at the start of the print | the start G-code still purges every tool, see [Machine start G-code](Parallel_Slicer.md#machine-start-g-code) |
+| only 1 tool change | the height ranges have no filament, or *Change filament G-code* has no line that starts with `T` |
+| T1 to T6 right at the start of the print | the start G-code still purges every tool, see [Machine G-code](Parallel_Slicer.md#which-one-do-i-need) |
 
 If the script runs on the printer or in the slicer, print the original file,
 not `check.gcode`. It is not processed twice, but you do not need it.

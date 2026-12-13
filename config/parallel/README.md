@@ -10,6 +10,7 @@ a pencil.
 | `user/materials.cfg` ✏️ | Per filament type: temperatures, preheat time, distances, speeds, purge length |
 | `user/hooks.cfg` ✏️ | Your own G-Code before / after a swap, for the purge and for your filament cutter |
 | `lanes/*.cfg` ✏️ | Motors, sensors and distances of your MMU. Only the layout you picked |
+| `orcaslicer/*.gcode` | Machine G-code to copy into OrcaSlicer: for Klipper Parallel, AFC or Happy Hare. Which one: `docs/Parallel_Slicer.md` |
 | `core/u1-heads.cfg` | The four U1 toolheads and the tool change |
 | `core/macros.cfg` | The macros that use your settings |
 | `examples/manual-stepper.cfg` | No MMU: move any motor during a print |

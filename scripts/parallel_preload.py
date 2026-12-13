@@ -47,7 +47,12 @@ import argparse, base64, bisect, math, os, re, shlex, shutil, sys, tempfile, tim
 
 VERSION = "1.1"
 MARKER = "; processed by parallel_preload"
-T_RE = re.compile(r"^\s*T(\d+)\s*(;.*)?$")
+# "T3", also with the parameters of AFC and Happy Hare ("T3 PURGE_LENGTH=50").
+# Not "T3 A0": that is the U1's command for a physical head.
+T_RE = re.compile(r"^\s*T(\d+)(?:\s+\w+=\S*)*\s*(;.*)?$")
+# Happy Hare loads the first tool with a macro
+HH_SETUP_RE = re.compile(r"^\s*MMU_START_SETUP\b[^;]*?\bINITIAL_TOOL=(\d+)")
+HH_LOAD_RE = re.compile(r"^\s*MMU_START_LOAD_INITIAL_TOOL\b")
 G_RE = re.compile(r"^\s*([GM])(\d+)(?:\.\d+)?\b(.*)$", re.IGNORECASE)
 PARAM_RE = re.compile(r"([A-Za-z])\s*(-?[\d.]+(?:[eE][-+]?\d+)?)")
 # How far before a tool change the printer is told when it happens (s)
@@ -252,10 +257,13 @@ class ToolChange(object):
         self.line_no = line_no
         self.tool = tool
         self.time = time
+        self.is_macro = False
 
 def scan(path, accel, max_v):
     est = Estimator(accel, max_v)
     changes = []
+    repeats = []
+    hh_initial = None
     first_cmd_line = None
     line_times = []
     move_info = {}
@@ -274,10 +282,23 @@ def scan(path, accel, max_v):
                     layer_lines.append(n)
             m = T_RE.match(line)
             if m:
-                changes.append(ToolChange(len(changes), n, int(m.group(1)),
-                                          est.time))
+                tool = int(m.group(1))
+                if changes and changes[-1].tool == tool:
+                    repeats.append((n, tool))   # usual in start G-codes
+                else:
+                    changes.append(ToolChange(len(changes), n, tool,
+                                              est.time))
                 line_times.append(est.time)
+                if first_cmd_line is None:
+                    first_cmd_line = n
                 continue
+            m = HH_SETUP_RE.match(line)
+            if m:
+                hh_initial = int(m.group(1))
+            elif HH_LOAD_RE.match(line) and hh_initial is not None \
+                 and not changes:
+                changes.append(ToolChange(0, n, hh_initial, est.time))
+                changes[0].is_macro = True
             dt, info = est.feed_line(line)
             if info is not None and info['kinematic'] and not info['arc'] \
                and info['e'] > 0.:
@@ -286,7 +307,8 @@ def scan(path, accel, max_v):
                not line.lstrip().startswith(';'):
                 first_cmd_line = n
             line_times.append(est.time)
-    return {'changes': changes, 'first_cmd': first_cmd_line or 0,
+    return {'changes': changes, 'repeats': repeats,
+            'first_cmd': first_cmd_line or 0,
             'times': line_times, 'moves': move_info,
             'total_time': est.time, 'processed': processed,
             'materials': parse_settings(settings), 'layers': layer_lines}
@@ -315,7 +337,7 @@ def plan_insertions(scan_res, args, layout):
         spread_tools = set(int(x.split(':')[0])
                            for x in args.spread_axis.split(',') if x)
     for i, c in enumerate(changes):
-        if args.replace_t:
+        if args.replace_t and not c.is_macro:
             replace[c.line_no] = "PARALLEL_TOOL_CHANGE T=%d" % (c.tool,)
         if args.mode != 'prepare':
             continue
@@ -357,6 +379,9 @@ def plan_insertions(scan_res, args, layout):
                         hi = mid
                 line = lo
             before.setdefault(line, []).append(cmd)
+    if args.replace_t:
+        for n, tool in scan_res['repeats']:
+            replace[n] = "PARALLEL_TOOL_CHANGE T=%d" % (tool,)
     # Spread lane staging as a virtual axis
     spread = {}
     if args.spread_axis:

@@ -11,7 +11,7 @@
 # current checkout of Klipper3d/klipper (the U1 layouts need a U1).
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
-import argparse, glob, json, os, re, shutil, sys, tempfile
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
 CONFIG = os.path.join(ROOT, 'config', 'parallel')
@@ -50,6 +50,8 @@ class Sensor:
             config.get_printer().add_object(name, self)
     def get_status(self, eventtime):
         return {'filament_detected': False, 'enabled': True}
+    def get_extruder_map_index(self, index):    # U1: print_task_config
+        return index
 def load_config(config):
     return Sensor(config)
 """}
@@ -145,6 +147,74 @@ LAYOUTS = {
     # One MMU on head 1: T1 and T5 are two of its gates
     'u1-emu': [loaded('gate0')] + CHANGE,
 }
+
+######################################################################
+# Machine G-code for OrcaSlicer (config/parallel/orcaslicer)
+######################################################################
+
+# What the slicer would fill in
+SLICER = {
+    'initial_extruder': 1, 'initial_tool': 1, 'total_layer_count': 50,
+    'nozzle_temperature': [220] * 7, 'curr_bed_type': 'Textured PEI Plate',
+    'nozzle_temperature_initial_layer': [225] * 7,
+    'bed_temperature_initial_layer_single': 60, 'bed_mesh_algo': 'bicubic',
+    'min_vitrification_temperature': 60, 'bed_mesh_probe_count': [5, 5],
+    'adaptive_bed_mesh_min': [10, 10], 'adaptive_bed_mesh_max': [99, 99],
+    'next_extruder': 4, 'flush_length': 83.5, 'old_retract_length': 0.8,
+    'use_firmware_retraction': 0}
+# The test printer knows these, all others of the U1 become empty macros
+KNOWN = ['SET_VELOCITY_LIMIT', 'MOVE_TO_XY_IDLE_POSITION_EXTRUDER',
+         'MOVE_TO_DISCARD_FILAMENT_POSITION', 'PICK_EXTRUDER',
+         'M140', 'M190']
+# PICK_EXTRUDER: put together from the name of the extruder.  The other two
+# are lines of the standard profile that Klipper 2.1.0 answers with
+# "Unknown command" and goes on
+NOT_IN_SOURCES = ['PICK_EXTRUDER', 'SET_PRINT_AUTO_BED_LEVELING',
+                  'SET_TIME_LAPSE_CAMERA']
+
+def slicer_gcode(name, **changes):
+    """One of the files with its placeholders filled in"""
+    values = dict(SLICER, **changes)
+    with open(os.path.join(CONFIG, 'orcaslicer', name)) as f:
+        text = f.read()
+    lines, use, done = [], True, False
+    for line in text.splitlines():
+        m = re.match(r'\{(if|elsif|else|endif)\s*(.*)\}$', line)
+        if m:
+            word, cond = m.groups()
+            if word in ('if', 'endif'):
+                done = False
+            use = word == 'endif' or (not done and (
+                word == 'else' or bool(eval(cond, {}, values))))
+            done = done or use
+            continue
+        if use:
+            line = re.sub(r'\{([^}]+)\}',
+                          lambda m: str(eval(m.group(1), {}, values)), line)
+            lines.append(re.sub(r'\[(\w+)\]',
+                                lambda m: str(values[m.group(1)]), line))
+    return lines
+
+def u1_commands(lines):
+    """Commands in these lines.  Stops if the U1 does not have one."""
+    sources = ''
+    for path in ('lava/*.cfg', 'klippy/*.py', 'klippy/*/*.py'):
+        for fn in glob.glob(os.path.join(ROOT, *path.split('/'))):
+            with open(fn, encoding='utf-8') as f:
+                sources += f.read()
+    found = []
+    for line in lines:
+        m = re.match(r'([A-Z]\w{4,}|M140|M190|M10[67])\b', line)
+        if m is None or m.group(1) in found or \
+           m.group(1).startswith('MMU_'):
+            continue
+        cmd = m.group(1)
+        if cmd not in NOT_IN_SOURCES and not re.match(r'M\d', cmd) and \
+           not re.search(r'gcode_macro %s\]|[\'"]%s[\'"]|def cmd_%s\('
+                         % (cmd, cmd, cmd), sources):
+            raise SystemExit("FAIL the U1 has no command " + cmd)
+        found.append(cmd)
+    return found
 
 class Tester(object):
     def __init__(self, python, dictfile, tmp, other=None):
@@ -260,6 +330,44 @@ class Tester(object):
             print(tail[-3000:])
         return text
 
+def test_slicer_gcode(t):
+    """The start G-code and two changes through the slicer script into
+    Klipper.  The first tool is picked up before Z is homed."""
+    start = {}
+    for name in ('parallel', 'afc', 'happy-hare'):
+        for plate in ('Textured PEI Plate', 'High Temp Plate'):
+            start[name] = slicer_gcode('u1-%s-start.gcode' % (name,),
+                                       curr_bed_type=plate)
+            u1_commands(start[name])
+    commands = u1_commands(start['parallel']) + ['SM_PRINT_AUTO_FEED']
+    cfg = t.prepare('u1-emu', 'parallel', ''.join(
+        '[gcode_macro %s]\ngcode:\n' % (cmd,) +
+        ('    {action_respond_info("PREEXTRUDE " + params.INDEX)}\n' if 'PREEXT' in cmd else '')
+        for cmd in commands if cmd not in KNOWN))
+    with open(cfg) as f:
+        text = f.read()
+    with open(cfg, 'w') as f:
+        f.write(text.replace('[fake_sensor]\nnames: ',
+                             '[fake_sensor]\nnames: print_task_config, '))
+    lines = start['parallel'] + ['G1 X50 Y50 E1 F3000', 'T0',
+                                 'G1 X60 Y50 E1', 'T1', 'G1 X50 Y50 E1']
+    fn = os.path.join(t.tmp, 'slicer.gcode')
+    with open(fn, 'w') as f:
+        f.write('\n'.join(lines) + '\n')
+    subprocess.check_call(
+        [sys.executable, os.path.join(ROOT, 'scripts',
+                                      'parallel_preload.py'),
+         '--replace-t', fn], stderr=subprocess.DEVNULL)
+    with open(fn) as f:
+        lines = f.read().splitlines()
+    assert any('SEQ=1,0,1 ' in l for l in lines), "wrong tool order"
+    # Head 1 and then head 0 are primed once, by the U1's own command.  The
+    # second "1" is the line of the start G-code (the U1 ignores it)
+    t.run('orcaslicer', cfg, ['_PRINT_START_PARALLEL', loaded('gate0')]
+          + lines + END, ['addon'],
+          r'(?s)^(?!.*Unknown command|.*Traceback).*PREEXTRUDE 1\b'
+          r'.*PREEXTRUDE 1\b.*PREEXTRUDE 0\b(?!.*PREEXTRUDE)')
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dict', help="data dictionary of a real ATmega2560"
@@ -292,6 +400,8 @@ def main():
                 t.run(layout + ' (AFC changes the tools)', t.prepare(layout),
                       BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,
                       "only staged by Klipper Parallel")
+        if opts.only in 'orcaslicer' and not opts.klipper:
+            test_slicer_gcode(t)
         if opts.only in 'examples':
             cfg = t.prepare('u1-steppers')
             for name, lines in (

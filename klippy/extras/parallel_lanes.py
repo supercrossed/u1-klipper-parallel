@@ -644,6 +644,7 @@ class ParallelLanes(object):
         from . import parallel_compat
         parallel_compat.add_missing_toolhead_methods()
         self.gcode = self.printer.lookup_object('gcode')
+        parallel_compat.share_tool_commands(self.gcode)
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.auto_prepare = config.getboolean('auto_prepare', True)
         self.prepare_on_idle_heads = config.getboolean(

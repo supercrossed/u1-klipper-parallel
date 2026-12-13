@@ -131,6 +131,39 @@ class PostProcessTest(unittest.TestCase):
         prep = [l for l in L if l.startswith('PARALLEL_PREPARE')]
         self.assertGreaterEqual(len(prep), 6)
         self.assertIn('same-head lane swaps: 1', r.stderr)
+    def write(self, *lines):
+        with open(self.g, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+    def test_tool_commands(self):
+        # AFC / Happy Hare parameters, repeated first tool, "T1 A0"
+        self.write('G28', 'T2', 'T1 A0', 'M104 T2 S140', 'T2 ; again',
+                   'G1 X10 E1 F600', 'T1 PURGE_LENGTH=83.5', 'G1 X20 E1',
+                   'T0 SLICER_RETRACTION=0.8 SLICER_FW_RETRACTION=0 ; x',
+                   'G1 X30 E1')
+        r = run('--replace-t', self.g)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        L = self.lines()
+        self.assertTrue(any(l.startswith('PARALLEL_SET_SEQUENCE SEQ=2,1,0 ')
+                            for l in L), L)
+        self.assertEqual(
+            [l for l in L if l.startswith('PARALLEL_TOOL_CHANGE')],
+            ['PARALLEL_TOOL_CHANGE T=2', 'PARALLEL_TOOL_CHANGE T=2 ; again',
+             'PARALLEL_TOOL_CHANGE T=1', 'PARALLEL_TOOL_CHANGE T=0 ; x'])
+        self.assertIn('T1 A0', L)
+        self.assertIn('M104 T2 S140', L)
+    def test_framework_tool_commands_are_kept(self):
+        self.write('MMU_START_SETUP INITIAL_TOOL=2 TOTAL_TOOLCHANGES=2',
+                   'G28', 'MMU_START_LOAD_INITIAL_TOOL', 'T2',
+                   'G1 X10 E1 F600', 'T1 SLICER_RETRACTION=0.8',
+                   'G1 X20 E1')
+        r = run(self.g)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        L = self.lines()
+        self.assertTrue(any(l.startswith('PARALLEL_SET_SEQUENCE SEQ=2,1 ')
+                            for l in L), L)
+        for line in ('MMU_START_LOAD_INITIAL_TOOL', 'T2',
+                     'T1 SLICER_RETRACTION=0.8'):
+            self.assertIn(line, L)
     def test_idempotent(self):
         run(self.g)
         first = open(self.g).read()
