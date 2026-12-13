@@ -19,12 +19,19 @@ static const int PIN_STEP[NUM_CHANNELS] = {2, 6};
 static const int PIN_DIR[NUM_CHANNELS]  = {3, 7};
 static const int PIN_EN[NUM_CHANNELS]   = {4, 8};
 static const int PIN_SENSOR[NUM_SENSORS] = {10, 11, 12, 13};
+#elif defined(CONFIG_IDF_TARGET_ESP32S3)
+// ESP32-S3 defaults (GPIO 22-25 do not exist, 26-37 are used by the flash)
+static const int PIN_STEP[NUM_CHANNELS] = {4, 7};
+static const int PIN_DIR[NUM_CHANNELS]  = {5, 15};
+static const int PIN_EN[NUM_CHANNELS]   = {6, 16};
+static const int PIN_SENSOR[NUM_SENSORS] = {10, 11, 12, 13};
 #else
-// ESP32 / ESP32-S3 defaults
+// ESP32 defaults.  GPIO 34-39 have no internal pull-up: do not use them
+// for plain switches.  ESP32-WROVER modules: 16 and 17 are used by PSRAM.
 static const int PIN_STEP[NUM_CHANNELS] = {25, 32};
 static const int PIN_DIR[NUM_CHANNELS]  = {26, 33};
 static const int PIN_EN[NUM_CHANNELS]   = {27, 14};
-static const int PIN_SENSOR[NUM_SENSORS] = {34, 35, 36, 39};
+static const int PIN_SENSOR[NUM_SENSORS] = {16, 17, 18, 19};
 #endif
 
 static const bool INVERT_DIR[NUM_CHANNELS] = {false, false};

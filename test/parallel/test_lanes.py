@@ -1,0 +1,580 @@
+#!/usr/bin/env python3
+# Regression tests for the lane manager: interlocks, positions, recovery
+#
+#   python3 test/parallel/test_lanes.py
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import json, logging, os, shutil, sys, tempfile, unittest
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import sim_harness as sim
+from extras import parallel_lanes as pl
+from extras import parallel_motion as pmod
+from extras import parallel_sensor
+from test_parallel import two_heads, FAST, HEAD_FAST
+
+class Gcmd(object):
+    """Minimal GCodeCommand"""
+    error = sim.CommandError
+    def __init__(self, **params):
+        self.params = params
+        self.responses = []
+    def get(self, name, default=None):
+        return self.params.get(name, default)
+    def get_int(self, name, default=None, **kw):
+        v = self.params.get(name, default)
+        return None if v is None else int(v)
+    def get_float(self, name, default=None, **kw):
+        v = self.params.get(name, default)
+        return None if v is None else float(v)
+    def respond_info(self, msg):
+        self.responses.append(msg)
+
+def watch_phase(printer, op, text, timeout=60.):
+    """Wait until an operation reaches a phase."""
+    r = printer.reactor
+    end = r.monotonic() + timeout
+    while text not in op.phase:
+        assert not op.done and r.monotonic() < end, (op.phase, op.error)
+        r.pause(r.monotonic() + 0.01)
+
+class InterlockTest(unittest.TestCase):
+    def test_activation_waits_in_every_phase(self):
+        # Something outside the lane manager (a plain T1, a macro)
+        # activates the head that is being prepared
+        for phase in ('extruder retract', 'retract to staged', 'park',
+                      'stage', 'load to head', 'grip'):
+            printer, mgr, path, bgs = two_heads()
+            def main(p):
+                op = mgr.prepare(3)
+                watch_phase(p, op, phase)
+                p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder1")
+                return op, op.done
+            op, done = sim.run(printer, main)
+            self.assertTrue(done, phase)
+            self.assertIsNone(op.error, phase)
+            self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
+            st = printer.objects['extruder1'].extruder_stepper.stepper
+            self.assertEqual((st.sk, st.tq), ('owner_sk', 'owner_tq'))
+    def test_activation_timeout_is_an_error(self):
+        printer, mgr, path, bgs = two_heads(
+            mgr_opts={'wait_timeout': '1'}, lane_extra={'b1': {'speed': '5'}})
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            with self.assertRaises(sim.CommandError):
+                p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder1")
+            return op
+        op = sim.run(printer, main)
+        self.assertTrue(op.cancel_requested)
+        self.assertEqual(printer.activations, [])
+    def test_owner_guard(self):
+        # The owner of a leased stepper swaps its motion queue: it has to
+        # wait until the background move is finished
+        printer, mgr, path, bgs = two_heads()
+        pm = mgr.pm
+        def main(p):
+            st = p.objects['extruder1'].extruder_stepper.stepper
+            lease = pm.get_lease('extruder1')
+            mover = lease.acquire()
+            req = pmod.MotionRequest('move', target=-50., relative=True,
+                                     speed=25., accel=500.)
+            mover.submit(req)
+            pm._auto_release(lease)
+            t0 = p.reactor.monotonic()
+            old = st.set_trapq('my_tq')
+            return req, p.reactor.monotonic() - t0, old, st, lease
+        req, waited, old, st, lease = sim.run(printer, main)
+        self.assertEqual(req.result, 'ok')
+        self.assertGreater(waited, 2.)
+        self.assertEqual(old, 'owner_tq')
+        self.assertEqual(st.tq, 'my_tq')
+        self.assertFalse(lease.active)
+        self.assertAlmostEqual(lease.total_moved, -50., places=4)
+    def test_prepare_right_after_stage(self):
+        # Both operations want the same lane
+        printer, mgr, path, bgs = two_heads()
+        lane = mgr.lanes['b1']
+        def main(p):
+            op1 = mgr.stage_lane(lane)
+            op2 = mgr.prepare(3)
+            overlap = []
+            while not op2.done:
+                if not op1.done and op2.phase != 'queued':
+                    overlap.append(op2.phase)
+                p.reactor.pause(p.reactor.monotonic() + 0.01)
+            return op1, op2, overlap
+        op1, op2, overlap = sim.run(printer, main)
+        self.assertIsNone(op1.error)
+        self.assertIsNone(op2.error)
+        self.assertEqual(overlap, [])
+        self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
+    def test_motors_off_waits(self):
+        # PRINT_START macros contain M84
+        printer, mgr, path, bgs = two_heads()
+        se = printer.objects['stepper_enable'] = type('SE', (), {})()
+        moving = []
+        se.motor_off = lambda: moving.append(
+            [m.name for m in mgr.pm.movers if m.is_moving()])
+        mgr.pm._guard_motor_off()
+        def main(p):
+            bgs['b1'].move(200., speed=50.)
+            t0 = p.reactor.monotonic()
+            se.motor_off()
+            return p.reactor.monotonic() - t0
+        self.assertGreater(sim.run(printer, main), 4.)
+        self.assertEqual(moving, [[]])
+    def test_failed_preparation_stops_the_change(self):
+        printer, mgr, path, bgs = two_heads(
+            mgr_opts={'wait_timeout': '1'}, lane_extra={'b1': {'speed': '5'}})
+        def main(p):
+            with self.assertRaises(sim.CommandError):
+                mgr.change_tool(3)
+        sim.run(printer, main)
+        self.assertEqual(printer.activations, [])
+        self.assertIsNone(mgr.current_tool)
+
+class SeekTest(unittest.TestCase):
+    def test_sensor_is_reached_slowly(self):
+        # Also with a seek_extra larger than seek_window (the default)
+        printer, mgr, path, bgs = two_heads(lane_extra={'b0': {
+            'speed': '100', 'accel': '1000', 'seek_speed': '10',
+            'seek_window': '40', 'seek_extra': '60', 'staged_offset': '0'}})
+        speeds = []
+        def main(p):
+            st = mgr.lanes['b0'].staged_sensor
+            st.add_listener(lambda t, s: speeds.append(
+                bgs['b0'].mover.get_velocity(t)))
+            op = mgr.stage_lane(mgr.lanes['b0'])
+            op.wait(60.)
+            return op
+        op = sim.run(printer, main)
+        self.assertIsNone(op.error)
+        self.assertLessEqual(speeds[0], 10.01)
+        self.assertAlmostEqual(path.tip('b0'), 500., delta=0.2)
+    def test_status_query_does_not_hide_a_trigger(self):
+        class Obj(object):
+            present = False
+        printer, mgr, path, bgs = two_heads()
+        obj = printer.objects['thing'] = Obj()
+        events = []
+        def main(p):
+            s = parallel_sensor.AttrSensor(p, 's', 'thing', 'present')
+            s._ready()
+            s.add_listener(lambda t, st: events.append(st))
+            sim.sleep(p, 0.1)
+            obj.present = True
+            self.assertTrue(s.get_state())      # status query
+            sim.sleep(p, 0.1)
+        sim.run(printer, main)
+        self.assertEqual(events, [True])
+    def test_idle_attribute_sensor_polls_slowly(self):
+        reads = []
+        class Obj(object):
+            @property
+            def present(self):
+                reads.append(1)
+                return False
+        printer, mgr, path, bgs = two_heads()
+        printer.objects['thing'] = Obj()
+        def main(p):
+            s = parallel_sensor.AttrSensor(p, 's', 'thing', 'present')
+            s._ready()
+            sim.sleep(p, 10.)
+        sim.run(printer, main)
+        self.assertLess(len(reads), 30)
+
+class PositionTest(unittest.TestCase):
+    """Filament must end up exactly where the bookkeeping says"""
+    def roundtrip(self, lane_opts, tool=3, name='b1', **kw):
+        printer, mgr, path, bgs = two_heads(lane_extra={name: lane_opts},
+                                            **kw)
+        lane = mgr.lanes[name]
+        tips = {}
+        def main(p):
+            op = mgr.stage_lane(lane)
+            op.wait()
+            self.assertIsNone(op.error)
+            tips['staged'] = path.tip(name)
+            mgr.cmd_PARALLEL_LANE_PARK(Gcmd(LANE=name, WAIT=1))
+            tips['parked'] = path.tip(name)
+            mgr.cmd_PARALLEL_LANE_PARK(Gcmd(LANE=name, WAIT=1))
+            tips['parked2'] = path.tip(name)
+        sim.run(printer, main)
+        self.assertEqual(lane.state, pl.LANE_PARKED)
+        return tips
+    def test_positive_offset(self):
+        tips = self.roundtrip({'staged_offset': '5'})
+        self.assertAlmostEqual(tips['staged'], 505., delta=1.)
+        self.assertAlmostEqual(tips['parked'], 0., delta=1.)
+        self.assertEqual(tips['parked'], tips['parked2'])
+    def test_negative_offset(self):
+        tips = self.roundtrip({'staged_offset': '-30'})
+        self.assertAlmostEqual(tips['staged'], 470., delta=1.)
+        self.assertAlmostEqual(tips['parked'], 0., delta=1.)
+    def test_park_extra(self):
+        tips = self.roundtrip({'park_extra': '12'})
+        self.assertAlmostEqual(tips['parked'], -12., delta=1.)
+    def test_unload_parked_head(self):
+        # b1 replaces a1 in the parked head: a1 ends at its rest position
+        printer, mgr, path, bgs = two_heads()
+        ext = printer.objects['extruder1'].extruder_stepper.stepper
+        def main(p):
+            t0 = path.tip('a1')
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'retract to staged')
+            moved = t0 - path.tip('a1')
+            op.wait()
+            return op, moved
+        op, moved = sim.run(printer, main)
+        self.assertIsNone(op.error)
+        # Lane and extruder retracted idle_unload_distance (60) together
+        self.assertGreaterEqual(moved, 59.9)
+        self.assertAlmostEqual(path.tip('a1'), 0., delta=1.)
+        self.assertAlmostEqual(path.tip('b1'), 600. + 20. + 15., delta=1.)
+        lease = mgr.heads['extruder1'].lease
+        self.assertAlmostEqual(lease.total_moved, -60. + 15., delta=0.01)
+    def test_distance_only_lane(self):
+        heads = [('extruder', dict(HEAD_FAST)), ('extruder1',
+                                                 dict(HEAD_FAST))]
+        opts = dict(FAST, staged_distance='500', load_distance='100',
+                    toolhead_offset='20')
+        lanes = [('a', 'extruder', [0], 'loaded', opts),
+                 ('b', 'extruder1', [1], 'parked', opts)]
+        printer, mgr, path, bgs = sim.build(
+            heads, lanes, {'change_gcode':
+                           'ACTIVATE_EXTRUDER EXTRUDER={{params.EXTRUDER}}'},
+            use_sensors=False)
+        def main(p):
+            op = mgr.prepare(1)
+            op.wait()
+            return op
+        self.assertIsNone(sim.run(printer, main).error)
+        self.assertAlmostEqual(path.tip('b'), 635., places=3)
+    def test_distance_only_cycle(self):
+        # Load, unload and park add up without any sensor
+        heads = [('extruder', dict(HEAD_FAST)), ('extruder1',
+                                                 dict(HEAD_FAST))]
+        opts = dict(FAST, staged_distance='500', load_distance='100',
+                    toolhead_offset='20')
+        lanes = [('a', 'extruder', [0], 'loaded', opts),
+                 ('b', 'extruder1', [1], 'parked', opts),
+                 ('c', 'extruder1', [2], 'parked', opts)]
+        printer, mgr, path, bgs = sim.build(
+            heads, lanes, {'change_gcode':
+                           'ACTIVATE_EXTRUDER EXTRUDER={{params.EXTRUDER}}'},
+            use_sensors=False)
+        def main(p):
+            for t in (1, 2):
+                op = mgr.prepare(t)
+                op.wait()
+                self.assertIsNone(op.error)
+        sim.run(printer, main)
+        self.assertAlmostEqual(path.tip('b'), 0., places=3)
+        self.assertAlmostEqual(path.tip('c'), 635., places=3)
+    def test_same_head_unload_macro(self):
+        # The distance pulled by unload_gcode counts, whatever it is
+        for dist in (10., 80., 150.):
+            printer, mgr, path, bgs = two_heads(mgr_opts={
+                'unload_gcode': 'E -%.1f' % (dist,), 'load_gcode': 'E 15'},
+                lane_extra={'a0': {'load_distance': '95'}})
+            def main(p):
+                mgr.current_tool = 0
+                mgr.change_tool(2)
+            sim.run(printer, main)
+            self.assertAlmostEqual(path.tip('a0'), 0., delta=1.)
+            self.assertAlmostEqual(path.tip('b0'), 635., delta=1.)
+    def test_retry_then_success(self):
+        # The filament slips 70mm on the first try
+        printer, mgr, path, bgs = two_heads(
+            lane_extra={'b0': {'seek_extra': '60', 'retries': '3'}})
+        path.lanes['b0']['tip0'] = -45.
+        path.staged_pos = 530.
+        lane = mgr.lanes['b0']
+        def main(p):
+            op = mgr.stage_lane(lane)
+            op.wait()
+            return op
+        op = sim.run(printer, main)
+        self.assertIsNone(op.error)
+        self.assertAlmostEqual(path.tip('b0'), 535., delta=1.)
+        self.assertAlmostEqual(lane.staged_travel, 580., delta=1.)
+    def test_load_into_occupied_head(self):
+        # The bookkeeping says "empty" but there is filament in the head
+        printer, mgr, path, bgs = two_heads(states={'a1': 'parked'})
+        path.lanes['a1']['tip0'] = 620.
+        def main(p):
+            op = mgr.prepare(3)
+            op.wait()
+            return op
+        op = sim.run(printer, main)
+        self.assertIn('already sees filament', op.error)
+        self.assertIsNone(mgr.heads['extruder1'].loaded_lane)
+        self.assertEqual(mgr.lanes['b1'].state, pl.LANE_STAGED)
+    def test_shared_staged_sensor(self):
+        # a1 and b1 share one hub sensor, a1 is loaded through it
+        for offset, ok in (('-30', True), ('5', False)):
+            printer, mgr, path, bgs = two_heads(
+                lane_extra={'b1': {'staged_sensor': 'a1_staged',
+                                   'staged_offset': offset}})
+            def main(p):
+                op = mgr.stage_lane(mgr.lanes['b1'])
+                op.wait()
+                return op
+            op = sim.run(printer, main)
+            if ok:
+                self.assertIsNone(op.error)
+                self.assertAlmostEqual(path.tip('b1'), 470., delta=0.1)
+            else:
+                self.assertIn('blocked by lane a1', op.error)
+                self.assertEqual(path.tip('b1'), 0.)
+
+class CancelTest(unittest.TestCase):
+    def test_cancel(self):
+        for phase in ('extruder retract', 'stage', 'load to head'):
+            printer, mgr, path, bgs = two_heads()
+            def main(p):
+                op = mgr.prepare(3)
+                watch_phase(p, op, phase)
+                mgr.cmd_PARALLEL_CANCEL(Gcmd())
+                op.wait()
+                tips = [path.tip(n) for n in ('a1', 'b1')]
+                sim.sleep(p, 5.)
+                self.assertEqual(tips, [path.tip(n) for n in ('a1', 'b1')])
+                return op
+            op = sim.run(printer, main)
+            self.assertEqual(op.error, 'cancelled')
+            self.assertNotIn(pl.LANE_BUSY,
+                             [l.state for l in mgr.lanes.values()])
+            self.assertIn(pl.LANE_ERROR,
+                          [l.state for l in mgr.lanes.values()])
+            self.assertFalse(mgr.heads['extruder1'].lease.active)
+    def test_cancel_plan_only(self):
+        # End of a print: running operations finish, nothing new starts
+        printer, mgr, path, bgs = two_heads()
+        def main(p):
+            mgr.set_sequence([0, 3, 0])
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            mgr.cmd_PARALLEL_CANCEL(Gcmd(PLAN=1))
+            self.assertEqual(mgr.next_tools(), [])
+            op.wait()
+            return op
+        op = sim.run(printer, main)
+        self.assertIsNone(op.error)
+        self.assertEqual(mgr.lanes['b1'].state, pl.LANE_LOADED)
+    def test_parameters_for_macros(self):
+        printer, mgr, path, bgs = two_heads()
+        script = mgr._render(sim.Template('M {{rawparams}}'), {
+            'TOOL': 1, 'MATERIAL': 'Silk "PLA";#1', 'OLD_LANE': ''})
+        self.assertEqual(script, 'M TOOL="1" MATERIAL="Silk PLA1" OLD_LANE=""')
+    def test_error_lane_recovery(self):
+        printer, mgr, path, bgs = two_heads()
+        lane = mgr.lanes['b1']
+        def main(p):
+            op = mgr.stage_lane(lane)
+            watch_phase(p, op, 'stage')
+            sim.sleep(p, 0.2)
+            mgr.cmd_PARALLEL_CANCEL(Gcmd())
+            op.wait()
+            # Refuses to move a lane whose position is unknown
+            op = mgr.stage_lane(lane)
+            op.wait()
+            self.assertIn('error state', op.error)
+            mgr.cmd_PARALLEL_LANE_PARK(Gcmd(LANE='b1', WAIT=1))
+            self.assertEqual(lane.state, pl.LANE_ERROR)
+            mgr.cmd_PARALLEL_LANE_SET(Gcmd(LANE='b1', STATE='parked'))
+        sim.run(printer, main)
+        self.assertEqual(lane.state, pl.LANE_PARKED)
+
+class HeaterTest(unittest.TestCase):
+    def setup_heads(self):
+        printer, mgr, path, bgs = two_heads()
+        head = mgr.heads['extruder1']
+        head.idle_unload_temp = 220.
+        return printer, mgr, head, printer.objects['extruder1'].heater
+    def test_target_restored(self):
+        printer, mgr, head, heater = self.setup_heads()
+        heater.target = 140.
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'extruder retract')
+            hot = heater.target
+            op.wait()
+            return op, hot
+        op, hot = sim.run(printer, main)
+        self.assertIsNone(op.error)
+        self.assertEqual(hot, 220.)
+        self.assertEqual(heater.target, 140.)
+    def test_slicer_preheat_wins(self):
+        # The slicer preheats the next head - even to the same temperature
+        for temp in (220., 250.):
+            printer, mgr, head, heater = self.setup_heads()
+            def main(p):
+                op = mgr.prepare(3)
+                watch_phase(p, op, 'extruder retract')
+                p.objects['heaters'].set_temperature(heater, temp)
+                op.wait()
+                return op
+            op = sim.run(printer, main)
+            self.assertIsNone(op.error)
+            self.assertEqual(heater.target, temp)
+
+class SyncTest(unittest.TestCase):
+    def test_synced_lane_is_released(self):
+        # sync_when_loaded locks the lane motor to the extruder; it has to
+        # be free again when the head is parked
+        extra = {n: {'sync_when_loaded': '1'} for n in ('a0', 'b0', 'a1',
+                                                        'b1')}
+        printer, mgr, path, bgs = two_heads(lane_extra=extra)
+        def main(p):
+            mgr.set_sequence([0, 1, 2, 3])
+            for t in (1, 2, 3):
+                mgr.change_tool(t)
+                sim.sleep(p, 20.)
+        sim.run(printer, main)
+        self.assertEqual(mgr.ops_failed, 0, mgr.last_error)
+        self.assertEqual(bgs['b1'].synced, 'extruder1')
+        self.assertIsNone(bgs['a1'].synced)
+        self.assertIsNone(bgs['b0'].synced)
+    def test_motor_released_after_load(self):
+        printer, mgr, path, bgs = two_heads()
+        def main(p):
+            op = mgr.prepare(3)
+            op.wait()
+        sim.run(printer, main)
+        self.assertFalse(bgs['b1'].enabled)
+    def test_same_head_change(self):
+        # The lanes follow the extruder while the user macros run
+        printer, mgr, path, bgs = two_heads(mgr_opts={
+            'unload_gcode': 'UNLOAD OLD={{params.OLD_LANE}}',
+            'load_gcode': 'LOAD NEW={{params.NEW_LANE}}'})
+        synced = {}
+        orig = printer.run_line
+        def run_line(line):
+            if line.split()[0] in ('UNLOAD', 'LOAD'):
+                synced[line] = [n for n in bgs if bgs[n].synced]
+            orig(line)
+        printer.run_line = run_line
+        def main(p):
+            mgr.current_tool = 0
+            return mgr.change_tool(2)
+        self.assertEqual(sim.run(printer, main), 'inline')
+        self.assertEqual(synced, {'UNLOAD OLD=a0': ['a0'],
+                                  'LOAD NEW=1': ['b0']})
+        self.assertFalse(bgs['b0'].enabled)
+        self.assertEqual(mgr.heads['extruder'].loaded_lane.name, 'b0')
+
+class TemplateTest(unittest.TestCase):
+    def test_context_and_new_lane(self):
+        printer, mgr, path, bgs = two_heads(mgr_opts={
+            'arrival_gcode': "ARRIVE NEW={{params.NEW_LANE}}"
+            " SIM={{printer.simulation}}"})
+        def main(p):
+            mgr.change_tool(3)      # new lane in extruder1
+            mgr.change_tool(0)
+            mgr.change_tool(3)      # still loaded, already purged
+        sim.run(printer, main)
+        arrive = [l for l in printer.other_lines if l.startswith('ARRIVE')]
+        self.assertEqual(arrive, ['ARRIVE NEW=1 SIM=True',
+                                  'ARRIVE NEW=0 SIM=True',
+                                  'ARRIVE NEW=0 SIM=True'])
+
+class RunoutTest(unittest.TestCase):
+    class Helper(object):
+        sensor_enabled = True
+    class Sensor(object):
+        pass
+    def build(self, **kw):
+        printer, mgr, path, bgs = two_heads(**kw)
+        s = printer.objects['runout1'] = self.Sensor()
+        s.runout_helper = self.Helper()
+        mgr.heads['extruder1'].runout_sensor_name = 'runout1'
+        return printer, mgr, s.runout_helper
+    def test_unmuted_after_success(self):
+        printer, mgr, helper = self.build()
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            muted = helper.sensor_enabled
+            op.wait()
+            return muted
+        self.assertFalse(sim.run(printer, main))
+        self.assertTrue(helper.sensor_enabled)
+    def test_empty_parked_head_stays_muted(self):
+        printer, mgr, helper = self.build(lane_extra={'b1': {
+            'staged_distance': '100', 'seek_extra': '10', 'retries': '0'}})
+        def main(p):
+            op = mgr.prepare(3)
+            op.wait()
+            self.assertIsNotNone(op.error)
+            muted = not helper.sensor_enabled
+            p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder1")
+            return muted
+        self.assertTrue(sim.run(printer, main))
+        self.assertTrue(helper.sensor_enabled)
+
+class StateFileTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.path = os.path.join(self.dir, 'lanes.json')
+    def tearDown(self):
+        shutil.rmtree(self.dir)
+    def test_restart(self):
+        opts = {'state_file': self.path}
+        printer, mgr, path, bgs = two_heads(mgr_opts=opts)
+        def main(p):
+            op = mgr.prepare(3)
+            op.wait()
+            op = mgr.stage_lane(mgr.lanes['b0'])
+            op.wait()
+            sim.sleep(p, 2.)
+        sim.run(printer, main)
+        printer, mgr2, path, bgs = two_heads(mgr_opts=opts)
+        self.assertEqual({n: l.state for n, l in mgr2.lanes.items()},
+                         {'a0': 'loaded', 'b0': 'staged', 'a1': 'parked',
+                          'b1': 'loaded'})
+        self.assertEqual(mgr2.heads['extruder1'].loaded_lane.name, 'b1')
+        self.assertTrue(mgr2.heads['extruder1'].needs_prime)
+        self.assertAlmostEqual(mgr2.lanes['b0'].staged_travel, 505., delta=1.)
+    def test_restart_while_moving(self):
+        opts = {'state_file': self.path}
+        printer, mgr, path, bgs = two_heads(
+            mgr_opts=opts, lane_extra={'b0': {'speed': '20'}})
+        def main(p):
+            mgr.stage_lane(mgr.lanes['b0'])
+            sim.sleep(p, 3.)
+        sim.run(printer, main)
+        with open(self.path) as f:
+            saved = json.load(f)
+        self.assertEqual(saved['lanes']['b0']['state'], 'busy')
+        printer, mgr2, path, bgs = two_heads(mgr_opts=opts)
+        self.assertEqual(mgr2.lanes['b0'].state, pl.LANE_ERROR)
+    def test_broken_file(self):
+        with open(self.path, 'w') as f:
+            f.write("{ nope")
+        logging.disable(logging.CRITICAL)
+        try:
+            printer, mgr, path, bgs = two_heads(
+                mgr_opts={'state_file': self.path})
+        finally:
+            logging.disable(logging.NOTSET)
+        self.assertEqual(mgr.lanes['b0'].state, pl.LANE_PARKED)
+
+class MotorErrorTest(unittest.TestCase):
+    def test_controller_error_fails_the_operation(self):
+        # A lane coprocessor that disconnects reports result 'error'
+        printer, mgr, path, bgs = two_heads()
+        lane = mgr.lanes['b1']
+        lane.motor.seek = lambda *a, **k: pl._DoneRequest('error')
+        def main(p):
+            op = mgr.stage_lane(lane)
+            op.wait()
+            return op
+        op = sim.run(printer, main)
+        self.assertIn('controller', op.error)
+        self.assertEqual(lane.state, pl.LANE_ERROR)
+
+if __name__ == '__main__':
+    logging.basicConfig(level=logging.ERROR)
+    unittest.main(verbosity=2)

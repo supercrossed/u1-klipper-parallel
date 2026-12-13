@@ -28,6 +28,8 @@
 
 import logging
 
+IDLE_POLL_TIME = 0.500      # attribute sensors nobody is waiting for
+
 class ParallelSensorBase(object):
     def __init__(self, printer, name):
         self.printer = printer
@@ -107,8 +109,10 @@ class SwitchSensorWrapper(ParallelSensorBase):
         if self.helper is not None:
             self._set_state(eventtime, self._read())
     def get_state(self):
+        # Never update self.state here: a status query between a change and
+        # the notification would hide the change from the listeners
         if self.helper is not None:
-            self.state = self._read()
+            return self._read()
         return self.state
 
 class AttrSensor(ParallelSensorBase):
@@ -147,10 +151,17 @@ class AttrSensor(ParallelSensorBase):
         except Exception:
             logging.exception("parallel_sensor %s: poll error", self.name)
             return self.reactor.NEVER
+        if not self.listeners:
+            return eventtime + max(IDLE_POLL_TIME, self.poll_interval)
         return eventtime + self.poll_interval
+    def add_listener(self, cb):
+        ParallelSensorBase.add_listener(self, cb)
+        if self.timer is not None:
+            self.reactor.update_timer(self.timer, self.reactor.NOW)
     def get_state(self):
+        # Live value - must not update self.state (see above)
         if self.obj is not None:
-            self.state = self._read()
+            return self._read()
         return self.state
 
 class ParallelSensorSection(object):
@@ -199,17 +210,19 @@ def _split_attr(config, spec):
     obj_name, attr = spec.rsplit(':', 1)
     return obj_name.strip(), attr.strip()
 
-_inline_cache = {}
-
 def lookup_sensor(config, ref):
     """Resolve a sensor reference from a config option value."""
     if not ref:
         return None
     printer = config.get_printer()
-    ref = ref.strip()
-    key = (id(printer), ref)
-    if key in _inline_cache:
-        return _inline_cache[key]
+    ref = key = ref.strip()
+    # Stored on the printer object: a RESTART creates a new one and must not
+    # see the sensors of the old one
+    cache = getattr(printer, '_parallel_sensors', None)
+    if cache is None:
+        cache = printer._parallel_sensors = {}
+    if key in cache:
+        return cache[key]
     invert = False
     if ref.startswith('!'):
         invert = True
@@ -224,7 +237,7 @@ def lookup_sensor(config, ref):
         s = lane_coprocessor.lookup_copro_sensor(config, ref[6:].strip())
     else:
         s = printer.load_object(config, 'parallel_sensor %s' % (ref,))
-    _inline_cache[key] = s
+    cache[key] = s
     return s
 
 def load_config_prefix(config):

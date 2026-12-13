@@ -27,8 +27,9 @@
 # load), the next lane is pre-staged up to the merge so only the short
 # merge -> extruder distance remains.
 
-import logging
-from . import parallel_motion, parallel_sensor
+import logging, json, os, re
+import gcode
+from . import parallel_material, parallel_motion, parallel_sensor
 from .parallel_motion import MotionRequest
 
 LANE_EMPTY = 'empty'
@@ -41,8 +42,13 @@ LANE_STATES = (LANE_EMPTY, LANE_PARKED, LANE_STAGED, LANE_LOADED, LANE_BUSY,
                LANE_ERROR)
 
 POLL_TIME = 0.050
+STOP_TIMEOUT = 10.
+START_SLACK = 0.050     # lets both motors of a combined move start together
 
-class LaneError(Exception):
+# Characters that would end a quoted G-Code parameter or the command
+UNSAFE_PARAM_R = re.compile(r'["\';#*\r\n]')
+
+class LaneError(gcode.CommandError):
     pass
 
 class OpCancelled(Exception):
@@ -81,6 +87,8 @@ class StepperMotor(object):
                              seek_speed, window, accel)
     def stop(self):
         self.bgs.stop()
+    def set_enable(self, enable):
+        self.bgs.set_enable(enable)
     def is_busy(self):
         return self.mover.is_moving()
     def can_sync(self):
@@ -99,6 +107,8 @@ class LeaseMotor(object):
         self.speed = speed
         self.accel = accel
         self.users = 0
+        # The owner has to wait for the complete lane operation
+        lease.holders.append(lane.is_busy)
     def acquire(self):
         self.lease.acquire()
         self.users += 1
@@ -151,7 +161,6 @@ class U1FeederMotor(object):
     """
     kind = 'u1_feeder'
     can_retract = False
-    module_locks = {}
     def __init__(self, lane, feed_obj_name, channel, mm_per_second, power):
         self.lane = lane
         self.printer = lane.printer
@@ -160,6 +169,7 @@ class U1FeederMotor(object):
         self.channel = channel
         self.mm_per_second = mm_per_second
         self.power = power
+        self.module_locks = lane.mgr.feeder_locks
         self.feed = None
         self.running = False
         self.stop_requested = False
@@ -254,10 +264,15 @@ class LaneOp(object):
         self.result = None
         self.cancel_requested = False
         self.phase = 'queued'
+        self.lanes = []             # lanes this operation has moved
+        self.wait_for = []          # operations that have to finish first
         self.started_at = mgr.reactor.monotonic()
         mgr.reactor.register_callback(self._run)
     def _run(self, eventtime):
         try:
+            for other in self.wait_for:
+                self.mgr.wait_other_op(self, other)
+            self.check()
             self.result = self.func(self, *self.args)
         except OpCancelled:
             self.error = 'cancelled'
@@ -270,8 +285,16 @@ class LaneOp(object):
                               self.name)
             self.error = "internal error: %s" % (e,)
         finally:
+            for lane in self.lanes:
+                # Stopped half way: the filament position is not known
+                if lane.state == LANE_BUSY:
+                    lane.set_state(LANE_ERROR, self.error or "interrupted")
             self.done = True
             self.mgr.note_op_done(self)
+    def begin_lane(self, lane):
+        if lane not in self.lanes:
+            self.lanes.append(lane)
+        lane.set_state(LANE_BUSY)
     def check(self):
         if self.cancel_requested:
             raise OpCancelled()
@@ -326,9 +349,15 @@ class ParallelHead(object):
         self.temp_tolerance = config.getfloat('temp_tolerance', 5., minval=0.)
         self.heat_timeout = config.getfloat('heat_timeout', 300., above=0.)
         self.loaded_lane = None
+        self.needs_prime = False    # new lane loaded, not purged yet
         self.op = None
         self.lease = None
         self.lanes = []
+        self.heat_set = None        # target set by a background operation
+        self.heat_restore = None    # target to go back to afterwards
+        self.heat_restore_fixed = False     # ... asked for by somebody
+        self.heat_need = None       # temperature heat_and_wait() waits for
+        self.residue = ("", 0.)     # material, temp of the previous lane
         mgr.register_head(self)
     def get_extruder(self):
         return self.printer.lookup_object(self.extruder_name)
@@ -339,6 +368,7 @@ class ParallelHead(object):
     def get_lease(self):
         if self.lease is None:
             self.lease = self.mgr.pm.get_lease(self.extruder_name)
+            self.lease.holders.append(self.is_busy)
         return self.lease
     def is_busy(self):
         return self.op is not None and not self.op.done
@@ -362,25 +392,73 @@ class ParallelHead(object):
         heater = self.get_extruder().get_heater()
         eventtime = self.reactor.monotonic()
         return heater.get_temp(eventtime)
-    def heat_and_wait(self, op, temp):
+    def _set_background_heat(self, temp):
         heater = self.get_extruder().get_heater()
-        eventtime = self.reactor.monotonic()
-        cur, target = heater.get_temp(eventtime)
-        if target < temp:
-            self.mgr.set_heater_temp(heater, temp)
+        cur, target = heater.get_temp(self.reactor.monotonic())
+        if target >= temp:
+            return
+        if self.heat_set is None:
+            self.heat_restore = target
+            self.heat_restore_fixed = False
+        self.heat_set = temp
+        self.mgr.set_heater_temp(heater, temp)
+    def heat_and_wait(self, op, temp):
+        self._set_background_heat(temp)
         if not self.mgr.can_pause:
             return
+        heater = self.get_extruder().get_heater()
+        eventtime = self.reactor.monotonic()
         end = eventtime + self.heat_timeout
-        while True:
-            op.check()
-            eventtime = self.reactor.monotonic()
-            cur, target = heater.get_temp(eventtime)
-            if cur >= temp - self.temp_tolerance:
+        self.heat_need = temp
+        try:
+            while True:
+                op.check()
+                cur, target = heater.get_temp(eventtime)
+                if cur >= temp - self.temp_tolerance:
+                    return
+                if eventtime > end:
+                    raise LaneError("%s: heat timeout (%.1f/%.1f)"
+                                    % (self.name, cur, temp))
+                eventtime = self.reactor.pause(eventtime + 0.250)
+        finally:
+            self.heat_need = None
+    def note_heater_request(self, temp):
+        """The slicer / user set this heater: its value wins."""
+        if self.heat_need is None or temp >= self.heat_need:
+            self.heat_set = self.heat_restore = None
+            return
+        # A background operation waits for a higher temperature: the new
+        # value is applied when the operation is finished
+        self.heat_restore = temp
+        self.heat_restore_fixed = True
+        self.reactor.register_callback(self._reassert_heat)
+    def _reassert_heat(self, eventtime):
+        if self.heat_need is not None and self.heat_set is not None:
+            self.mgr.set_heater_temp(self.get_extruder().get_heater(),
+                                     self.heat_set)
+    def request_temp(self, temp, lower=False):
+        """Temperature for the upcoming use of this (parked) head."""
+        if self.heat_set is not None:
+            # A background operation is using the heater
+            self.heat_restore = temp
+            self.heat_restore_fixed = True
+            if temp <= self.heat_set:
                 return
-            if eventtime > end:
-                raise LaneError("%s: heat timeout (%.1f/%.1f)"
-                                % (self.name, cur, temp))
-            self.reactor.pause(eventtime + 0.250)
+            self.heat_set = temp
+        heater = self.get_extruder().get_heater()
+        cur, target = heater.get_temp(self.reactor.monotonic())
+        if target < temp or (lower and target > temp):
+            self.mgr.set_heater_temp(heater, temp)
+    def restore_heat(self, standby=None):
+        """End of a background operation.  standby: temperature to wait at
+        unless somebody asked for another one in the meantime."""
+        if self.heat_set is None:
+            return
+        restore = self.heat_restore
+        if standby is not None and not self.heat_restore_fixed:
+            restore = standby
+        self.heat_set = self.heat_restore = None
+        self.mgr.set_heater_temp(self.get_extruder().get_heater(), restore)
     def can_extrude_now(self):
         heater = self.get_extruder().get_heater()
         return getattr(heater, 'can_extrude', True)
@@ -393,6 +471,7 @@ class ParallelHead(object):
             'busy': self.is_busy(),
             'op': self.op.name if self.is_busy() else "",
             'phase': self.op.phase if self.is_busy() else "",
+            'needs_prime': self.needs_prime,
             'toolhead_sensor': (self.toolhead_sensor.get_state()
                                 if self.toolhead_sensor else None),
         }
@@ -417,6 +496,8 @@ class ParallelLane(object):
         self.speed = config.getfloat('speed', 60., above=0.)
         self.accel = config.getfloat('accel', 600., above=0.)
         self.seek_speed = config.getfloat('seek_speed', 10., above=0.)
+        self.load_seek_speed = config.getfloat('load_seek_speed',
+                                               self.seek_speed, above=0.)
         self.seek_window = config.getfloat('seek_window', 40., minval=0.)
         self.gate_sensor = parallel_sensor.lookup_sensor(
             config, config.get('gate_sensor', None))
@@ -435,10 +516,19 @@ class ParallelLane(object):
         self.retries = config.getint('retries', 2, minval=0)
         self.retry_backoff = config.getfloat('retry_backoff', 20., minval=0.)
         self.sync_when_loaded = config.getboolean('sync_when_loaded', False)
+        self.release_when_loaded = config.getboolean('release_when_loaded',
+                                                     True)
+        # AFC / Happy Hare normally load the heads themselves
+        self.stage_only = config.getboolean(
+            'stage_only', self.driver in ('afc', 'happy_hare')
+            and mgr.framework_changes)
         self.initial_state = config.getchoice(
             'initial_state', {s: s for s in (LANE_EMPTY, LANE_PARKED,
                                              LANE_STAGED, LANE_LOADED)},
             LANE_PARKED)
+        # Filament type, if neither the slicer nor a framework tells it
+        self.material = config.get('material', None)
+        self.material_source = None
         gcode_macro = self.printer.load_object(config, 'gcode_macro')
         self.on_loaded_template = gcode_macro.load_template(
             config, 'on_loaded_gcode', '')
@@ -449,8 +539,12 @@ class ParallelLane(object):
         self.motor = None
         self.state = self.initial_state
         self.error = ""
-        self.staged_travel = 0.     # distance moved from parked (bookkeeping)
-        self.loaded_travel = 0.
+        self.staged_travel = 0.     # distance moved since parked
+        # Staging travel behind the framework's own reference point (AFC
+        # hub, Happy Hare gate sensor).  None = reference not passed
+        self.ref_travel = None
+        self.loaded_by = None       # 'parallel' or the framework's name
+        self.synced = False
         self.head = None
         self.op = None
         self.compat = None          # framework adapter (AFC / Happy Hare)
@@ -510,7 +604,10 @@ class ParallelLane(object):
         old = self.state
         self.state = state
         self.error = error
+        if state not in (LANE_LOADED, LANE_BUSY):
+            self.loaded_by = None
         if old != state:
+            self.mgr.request_save()
             self.mgr.debug("lane %s: %s -> %s%s" % (
                 self.name, old, state, (" (%s)" % error) if error else ""))
             self.printer.send_event("parallel_lanes:lane_state", self, old,
@@ -522,6 +619,8 @@ class ParallelLane(object):
             'head': self.head_name,
             'tools': list(self.tools),
             'driver': self.driver,
+            'stage_only': self.stage_only,
+            'loaded_by': self.loaded_by or "",
             'busy': self.is_busy(),
             'op': self.op.name if self.is_busy() else "",
             'phase': self.op.phase if self.is_busy() else "",
@@ -547,8 +646,19 @@ class ParallelLanes(object):
         self.prepare_on_idle_heads = config.getboolean(
             'prepare_on_idle_heads', True)
         self.stage_same_head = config.getboolean('stage_same_head', True)
+        # Who changes tools that use AFC / Happy Hare lanes
+        self.framework_changes = config.getchoice(
+            'tool_changes', {'framework': True, 'parallel': False},
+            'framework')
         self.wait_timeout = config.getfloat('wait_timeout', 240., above=0.)
         self.verbose = config.getboolean('verbose', False)
+        # Keep AFC's "lane loaded in extruder" data up to date when Klipper
+        # Parallel loads a parked head with an AFC lane
+        self.sync_framework = config.getboolean('sync_framework', True)
+        # Snapmaker U1: make "M104 T5" etc heat the head that tool 5 uses
+        self.sync_u1_tool_map = config.getboolean('sync_u1_tool_map', True)
+        # Lane states survive a restart ("none" disables)
+        self.state_file = config.get('state_file', None)
         # Templates
         self.change_template = gcode_macro.load_template(
             config, 'change_gcode', 'T{params.HEAD_INDEX} A0')
@@ -563,6 +673,11 @@ class ParallelLanes(object):
         self.heads = {}
         self.lanes = {}
         self.lane_order = []
+        self.feeder_locks = {}
+        self.sequence_callbacks = []
+        self.materials = parallel_material.MaterialPlanner(self)
+        self.own_heater_request = False
+        self.save_timer = self.reactor.register_timer(self._save_state)
         self.tool_map = {}
         self.sequence = []
         self.seq_index = -1
@@ -604,27 +719,129 @@ class ParallelLanes(object):
                         "Tool %d mapped to lanes %s and %s"
                         % (t, self.tool_map[t].name, lane.name))
                 self.tool_map[t] = lane
-            if lane.state == LANE_LOADED:
-                if head.loaded_lane is not None:
-                    lane.state = LANE_PARKED
-                else:
-                    head.loaded_lane = lane
+        self._load_state()
+        for lane in self.lanes.values():
+            if lane.state != LANE_LOADED:
+                continue
+            if lane.head.loaded_lane is not None:
+                logging.warning("parallel_lanes: head %s can not hold both"
+                                " %s and %s", lane.head.name,
+                                lane.head.loaded_lane.name, lane.name)
+                lane.state = LANE_ERROR
+                lane.error = "two lanes loaded in one head"
+            else:
+                lane.head.loaded_lane = lane
+                lane.loaded_by = 'parallel'
+        self._watch_heaters()
         from . import parallel_compat
         parallel_compat.setup(self)
     def _handle_ready(self):
-        pass
+        for head in self.heads.values():
+            # Installs the owner guard
+            try:
+                head.get_lease()
+            except self.printer.config_error as e:
+                logging.warning("parallel_lanes: head %s can not be prepared"
+                                " in the background: %s", head.name, e)
     def _handle_shutdown(self):
         for obj in list(self.lanes.values()) + list(self.heads.values()):
             if obj.op is not None and not obj.op.done:
                 obj.op.cancel_requested = True
     def _handle_pre_activate(self, extruder):
-        # A leased extruder is being activated - make sure no lane
-        # operation is still running on that head
+        # An extruder becomes the active one (any toolchange path).  A
+        # background operation on that head must end first.
+        name = getattr(extruder, 'name', None)
         for head in self.heads.values():
-            if head.extruder_name == getattr(extruder, 'name', None) and \
-               head.is_busy():
-                logging.warning("parallel_lanes: %s activated during %s",
-                                head.name, head.op.name)
+            if head.extruder_name != name:
+                continue
+            if head.is_busy() and self.can_pause:
+                op = head.op
+                self.respond("parallel: %s waits for %s"
+                             % (head.name, op.name))
+                if not op.wait(self.wait_timeout):
+                    op.cancel_requested = True
+                    raise self.printer.command_error(
+                        "Timeout waiting for %s before activating %s"
+                        % (op.name, head.name))
+            head.suppress_runout(False)
+            self.materials.head_activated(head)
+    # Lane states across restarts
+    def _get_state_file(self):
+        if self.state_file is not None:
+            name = self.state_file.strip()
+            if name.lower() in ('', 'none'):
+                return None
+            return os.path.expanduser(name)
+        get_dir = getattr(self.printer, 'get_snapmaker_config_dir', None)
+        if get_dir is None or not self.can_pause:
+            return None
+        return os.path.join(get_dir("persistent"), "parallel_lanes.json")
+    def _load_state(self):
+        path = self.state_file = self._get_state_file()
+        if path is None or not os.path.exists(path):
+            return
+        try:
+            with open(path) as f:
+                saved = json.load(f)
+            lanes = saved.get('lanes', {})
+            heads = saved.get('heads', {})
+            for name, lane in self.lanes.items():
+                st = lanes.get(name, {})
+                state = st.get('state')
+                if state not in LANE_STATES or \
+                   st.get('head') != lane.head_name:
+                    continue
+                if state == LANE_BUSY:
+                    state = LANE_ERROR
+                    st['error'] = "interrupted by a restart"
+                lane.state = state
+                lane.error = str(st.get('error', ""))
+                lane.staged_travel = float(st.get('staged_travel', 0.))
+                ref = st.get('ref_travel')
+                lane.ref_travel = None if ref is None else float(ref)
+            for name, head in self.heads.items():
+                head.needs_prime = bool(heads.get(name, {}).get(
+                    'needs_prime', False))
+        except Exception:
+            logging.exception("parallel_lanes: unable to read %s", path)
+    def request_save(self):
+        if self.state_file:
+            self.reactor.update_timer(self.save_timer,
+                                      self.reactor.monotonic() + 0.5)
+    def _save_state(self, eventtime):
+        data = json.dumps({
+            'lanes': {n: {'state': l.state, 'error': l.error,
+                          'head': l.head_name,
+                          'staged_travel': l.staged_travel,
+                          'ref_travel': l.ref_travel}
+                      for n, l in self.lanes.items()},
+            'heads': {n: {'needs_prime': h.needs_prime}
+                      for n, h in self.heads.items()}}, indent=1)
+        try:
+            tmp = self.state_file + ".tmp"
+            with open(tmp, 'w') as f:
+                f.write(data)
+            os.replace(tmp, self.state_file)
+        except Exception:
+            logging.exception("parallel_lanes: unable to write %s",
+                              self.state_file)
+        return self.reactor.NEVER
+    # Heater requests that do not come from a background operation
+    def _watch_heaters(self):
+        pheaters = self.printer.lookup_object('heaters', None)
+        orig = getattr(pheaters, 'set_temperature', None)
+        if orig is None:
+            return
+        mgr = self
+        def set_temperature(heater, *args, **kwargs):
+            if not mgr.own_heater_request:
+                for head in mgr.heads.values():
+                    if head.heat_set is not None and \
+                       head.get_extruder().get_heater() is heater:
+                        head.note_heater_request(
+                            args[0] if args else kwargs.get('temp', 0.))
+            return orig(heater, *args, **kwargs)
+        pheaters.set_temperature = set_temperature
     # Helpers
     def debug(self, msg):
         logging.info("parallel_lanes: %s", msg)
@@ -635,10 +852,11 @@ class ParallelLanes(object):
         self.gcode.respond_info(msg)
     def set_heater_temp(self, heater, temp):
         pheaters = self.printer.lookup_object('heaters')
+        self.own_heater_request = True
         try:
             pheaters.set_temperature(heater, temp, False)
-        except TypeError:
-            heater.set_temp(temp)
+        finally:
+            self.own_heater_request = False
     def lookup_lane(self, name):
         lane = self.lanes.get(name)
         if lane is None:
@@ -678,8 +896,8 @@ class ParallelLanes(object):
             self.debug("%s finished" % (op.name,))
     def _run_error_template(self, op):
         try:
-            script = self.error_template.render({
-                'params': {'OP': op.name, 'ERROR': op.error}})
+            script = self._render(self.error_template, {
+                'OP': op.name, 'ERROR': op.error})
         except Exception:
             logging.exception("parallel_lanes: error_gcode render")
             return
@@ -694,12 +912,12 @@ class ParallelLanes(object):
         # Inform AFC / Happy Hare / user macros about a background state
         # change.  Runs through the G-Code queue (between print commands).
         try:
-            script = template.render({'params': {
+            script = self._render(template, {
                 'LANE': lane.name, 'HEAD': lane.head.name,
                 'EXTRUDER': lane.head.extruder_name,
                 'STATE': lane.state,
                 'AFC_LANE': lane.driver_opts.get('afc_lane', lane.name),
-                'HH_GATE': getattr(lane, 'hh_gate', -1)}})
+                'HH_GATE': getattr(lane, 'hh_gate', -1)})
         except Exception:
             logging.exception("parallel_lanes: notify render")
             return
@@ -711,142 +929,292 @@ class ParallelLanes(object):
             except Exception:
                 logging.exception("parallel_lanes: notify script failed")
         self.reactor.register_callback(run)
+    def _render(self, template, params):
+        # Same context as a gcode_macro ("printer", "action_*", ...)
+        # {rawparams} hands every parameter on to another macro
+        context = template.create_template_context()
+        context['params'] = params
+        context['rawparams'] = " ".join(
+            ['%s="%s"' % (k, UNSAFE_PARAM_R.sub('', str(v)))
+             for k, v in params.items()])
+        return template.render(context)
     def _run_template(self, template, params):
-        script = template.render({'params': params})
+        script = self._render(template, params)
         if script.strip():
             self.gcode.run_script_from_command(script)
     # Motion helpers used inside operations (greenlet context)
-    def _wait_req(self, op, req, timeout=None):
+    def _wait_req(self, op, req, stop=None):
+        """Wait for a motion request.  stop() is called on cancellation.
+
+        Motion that is already committed can not be taken back, so a
+        cancelled request is waited for as well: whoever runs next must not
+        find the filament still moving.
+        """
         if not self.can_pause:
             return req
         eventtime = self.reactor.monotonic()
-        end = None if timeout is None else eventtime + timeout
         while not req.done:
             if op is not None and op.cancel_requested:
+                if stop is not None:
+                    stop()
+                self._wait_stopped(req)
                 raise OpCancelled()
-            if end is not None and eventtime > end:
-                raise LaneError("motion timeout")
             eventtime = self.reactor.pause(eventtime + POLL_TIME)
+        if req.result in ('stopped', 'cancelled'):
+            raise OpCancelled()
+        if req.result == 'error':
+            raise LaneError("lane controller reported an error")
         return req
+    def _wait_stopped(self, req):
+        eventtime = self.reactor.monotonic()
+        end = eventtime + STOP_TIMEOUT
+        while not req.done and eventtime < end and \
+              not self.printer.is_shutdown():
+            eventtime = self.reactor.pause(eventtime + POLL_TIME)
+    def wait_other_op(self, op, other):
+        """Wait (inside operation 'op') for another operation."""
+        if not self.can_pause:
+            return
+        eventtime = self.reactor.monotonic()
+        end = eventtime + self.wait_timeout
+        while not other.done:
+            op.check()
+            if eventtime > end:
+                raise LaneError("timeout waiting for %s" % (other.name,))
+            eventtime = self.reactor.pause(eventtime + POLL_TIME)
     def _lane_move(self, op, lane, distance, speed=None):
         req = lane.motor.move(distance, speed or lane.speed, lane.accel)
-        self._wait_req(op, req)
-        return req
-    def _lane_seek(self, op, lane, distance, sensor, trigger, offset):
-        req = lane.motor.seek(distance, sensor, trigger, offset, lane.speed,
-                              lane.seek_speed, lane.seek_window, lane.accel)
-        self._wait_req(op, req)
-        return req
+        return self._wait_req(op, req, lane.motor.stop)
+    def _lane_seek(self, op, lane, distance, sensor, trigger, offset,
+                   seek_speed=None):
+        """Seek a sensor that is expected 'distance' away.
+
+        The lane slows down to the seek speed seek_window before the
+        expected position and keeps searching for seek_extra behind it, so
+        the sensor does not trigger at full speed (the older toolhead can
+        not stop committed motion for up to ~2.5s).
+        """
+        s = 1. if distance >= 0. else -1.
+        total = distance + s * lane.seek_extra
+        window = lane.seek_window + lane.seek_extra
+        req = lane.motor.seek(total, sensor, trigger, offset, lane.speed,
+                              seek_speed or lane.seek_speed, window,
+                              lane.accel)
+        return self._wait_req(op, req, lane.motor.stop)
+    def _check_head_parked(self, head):
+        if head.is_active():
+            raise LaneError("head %s is active - can not prepare it in the"
+                            " background" % (head.name,))
     def _extruder_move(self, op, head, distance, speed):
+        self._check_head_parked(head)
         lease = head.get_lease()
         mover = lease.acquire()
         try:
             req = MotionRequest('move', target=distance, relative=True,
                                 speed=speed, accel=head.extruder_accel)
             mover.submit(req)
-            self._wait_req(op, req)
+            self._wait_req(op, req, mover.stop)
         finally:
             lease.release(wait=True)
     def _combined_move(self, op, head, lane, distance, speed):
         """Move the lane and the (parked) head extruder together."""
+        self._check_head_parked(head)
         lease = head.get_lease()
         mover = lease.acquire()
+        motor = lane.motor
+        def stop():
+            mover.stop()
+            motor.stop()
         try:
-            start = max(self.pm.backend.safe_start_time(), mover.end_time,
-                        getattr(lane.motor, 'mover', mover).end_time)
-            r1 = MotionRequest('move', target=distance, relative=True,
-                               speed=speed, accel=head.extruder_accel,
-                               not_before=start)
-            mover.submit(r1)
-            if lane.motor.kind in ('stepper', 'lease'):
-                r2 = MotionRequest('move', target=distance, relative=True,
+            motor.acquire()
+            try:
+                lane_mover = getattr(motor, 'mover', None)
+                start = max(self.pm.backend.safe_start_time() + START_SLACK,
+                            mover.end_time)
+                if lane_mover is not None:
+                    start = max(start, lane_mover.end_time)
+                r1 = MotionRequest('move', target=distance, relative=True,
                                    speed=speed, accel=head.extruder_accel,
                                    not_before=start)
-                lane.motor.mover.submit(r2)
-            else:
-                r2 = lane.motor.move(distance, speed, head.extruder_accel)
-            self._wait_req(op, r1)
-            self._wait_req(op, r2)
+                mover.submit(r1)
+                if lane_mover is not None:
+                    r2 = MotionRequest('move', target=distance, relative=True,
+                                       speed=speed, accel=head.extruder_accel,
+                                       not_before=start)
+                    lane_mover.submit(r2)
+                else:
+                    r2 = motor.move(distance, speed, head.extruder_accel)
+                try:
+                    self._wait_req(op, r1, stop)
+                    self._wait_req(op, r2, stop)
+                except (OpCancelled, LaneError):
+                    stop()
+                    self._wait_stopped(r1)
+                    self._wait_stopped(r2)
+                    raise
+            finally:
+                motor.release()
         finally:
             lease.release(wait=True)
-    # Lane procedures (run inside an operation greenlet)
-    def _proc_stage(self, op, lane):
-        """parked -> staged (filament advanced to just before the merge)"""
-        if lane.state in (LANE_STAGED, LANE_LOADED):
-            return lane.state
-        if lane.compat is not None and not lane.compat.is_free(lane):
-            raise LaneError("lane %s is in use by %s" % (
-                lane.name, lane.driver))
+    def _release_lane_motor(self, lane):
+        # Once the extruder gears hold the filament an unsynchronized lane
+        # motor would only brake it - switch the motor off
+        if lane.release_when_loaded and not lane.sync_when_loaded and \
+           self.can_pause and hasattr(lane.motor, 'set_enable'):
+            lane.motor.set_enable(False)
+    # Staged sensor helpers
+    def _staged_point(self, lane):
+        """Distance parked -> staged."""
+        if lane.staged_sensor is None:
+            return lane.staged_distance
+        return lane.staged_distance + lane.staged_offset
+    def _staged_sensor_owner(self, lane):
+        """Other lane whose filament can hold a staged sensor that several
+        lanes share (a hub sensor), or None."""
+        for other in self.lanes.values():
+            if other is lane or other.staged_sensor is not lane.staged_sensor:
+                continue
+            if other.state in (LANE_LOADED, LANE_BUSY) or \
+               (other.state == LANE_STAGED and other.staged_offset >= 0.):
+                return other
+        return None
+    def _check_gate(self, lane):
         if lane.gate_sensor is not None and not lane.gate_sensor.get_state():
             lane.set_state(LANE_EMPTY)
             raise LaneError("lane %s: no filament at gate" % (lane.name,))
+        if lane.state == LANE_EMPTY:
+            if lane.gate_sensor is None:
+                raise LaneError("lane %s is empty" % (lane.name,))
+            lane.set_state(LANE_PARKED)     # filament was inserted again
+    def _check_free(self, lane):
+        if lane.compat is not None:
+            lane.compat.refresh(lane)
+            if not lane.compat.is_free(lane):
+                raise LaneError("lane %s is in use by %s" % (
+                    lane.name, lane.driver))
+    # Lane procedures (run inside an operation greenlet)
+    def _proc_stage(self, op, lane):
+        """parked -> staged (filament advanced to just before the merge)"""
+        self._check_free(lane)
+        if lane.state in (LANE_STAGED, LANE_LOADED):
+            return lane.state
+        if lane.state == LANE_ERROR:
+            raise LaneError("lane %s is in error state (%s)"
+                            % (lane.name, lane.error))
+        self._check_gate(lane)
+        sensor = lane.staged_sensor
+        if sensor is not None:
+            owner = self._staged_sensor_owner(lane)
+            if owner is not None:
+                if lane.staged_offset >= 0.:
+                    raise LaneError("lane %s: staged sensor is blocked by"
+                                    " lane %s" % (lane.name, owner.name))
+                # Staging point is in front of the sensor: use the distance
+                sensor = None
         lane.motor.acquire()
+        tracker = None
         try:
-            lane.set_state(LANE_BUSY)
+            op.begin_lane(lane)
             op.set_phase("stage")
-            if lane.staged_sensor is not None:
-                if lane.staged_sensor.get_state():
-                    lane.set_state(LANE_STAGED)
-                    return LANE_STAGED
-                dist = lane.staged_distance + lane.seek_extra
-                start_pos = lane.motor.get_position()
-                for attempt in range(lane.retries + 1):
-                    op.check()
-                    req = self._lane_seek(op, lane, dist, lane.staged_sensor,
-                                          True, lane.staged_offset)
-                    if req.result == 'triggered' or not self.can_pause:
-                        lane.staged_travel += (lane.motor.get_position()
-                                               - start_pos)
-                        lane.set_state(LANE_STAGED)
-                        return LANE_STAGED
-                    op.set_phase("stage retry %d" % (attempt + 1,))
-                    self._lane_move(op, lane, -lane.retry_backoff)
-                    dist = lane.retry_backoff + lane.seek_window + \
-                        lane.seek_extra
-                lane.set_state(LANE_ERROR, "staged sensor not reached")
-                raise LaneError("lane %s: staged sensor not reached"
-                                % (lane.name,))
-            self._lane_move(op, lane, lane.staged_distance)
-            lane.staged_travel += lane.staged_distance
+            start_pos = lane.motor.get_position()
+            if lane.compat is not None:
+                tracker = lane.compat.track_reference(lane)
+            if sensor is None:
+                self._lane_move(op, lane, self._staged_point(lane))
+            elif sensor.get_state() and self.can_pause:
+                # Already there (eg after a restart with lost bookkeeping)
+                logging.info("parallel_lanes: lane %s is already at its"
+                             " staged sensor", lane.name)
+            else:
+                self._stage_to_sensor(op, lane, sensor)
+            end_pos = lane.motor.get_position()
+            lane.staged_travel = end_pos - start_pos
+            lane.ref_travel = tracker.finish(end_pos) if tracker else None
             lane.set_state(LANE_STAGED)
             return LANE_STAGED
         finally:
+            if tracker is not None:
+                tracker.stop()
             lane.motor.release()
-    def _proc_park(self, op, lane, from_loaded=False):
-        """staged/loaded -> parked (retract back to the rest position)"""
+    def _stage_to_sensor(self, op, lane, sensor):
+        dist = lane.staged_distance
+        for attempt in range(lane.retries + 1):
+            op.check()
+            req = self._lane_seek(op, lane, dist, sensor, True,
+                                  lane.staged_offset)
+            if req.result == 'triggered' or not self.can_pause:
+                return
+            if attempt < lane.retries:
+                op.set_phase("stage retry %d" % (attempt + 1,))
+                dist = 0.
+                if getattr(lane.motor, 'can_retract', True):
+                    self._lane_move(op, lane, -lane.retry_backoff)
+                    dist = lane.retry_backoff
+        lane.set_state(LANE_ERROR, "staged sensor not reached")
+        raise LaneError("lane %s: staged sensor not reached" % (lane.name,))
+    def _proc_park(self, op, lane, from_loaded=False, pulled=0.):
+        """staged/loaded -> parked (retract back to the rest position)
+
+        pulled: how far the filament has been pulled back out of the head
+        since it was pushed 'toolhead_offset' past the toolhead sensor.
+        """
+        if not from_loaded:
+            self._check_free(lane)
+            if lane.state in (LANE_PARKED, LANE_EMPTY):
+                return lane.state
         if not getattr(lane.motor, 'can_retract', True):
             # Native U1 feeder: the head extruder retract already pulled the
             # filament clear of the merge; the feeder holds it there
-            lane.staged_travel = 0.
-            lane.set_state(LANE_STAGED if from_loaded else lane.state)
+            if from_loaded:
+                lane.staged_travel = 0.
+                lane.set_state(LANE_STAGED)
             return lane.state
+        sensor = lane.staged_sensor
+        if sensor is not None and (not sensor.get_state() or
+                                   self._staged_sensor_owner(lane)):
+            sensor = None
+        if not from_loaded and lane.state == LANE_ERROR and \
+           sensor is None and self.can_pause:
+            raise LaneError(
+                "lane %s: filament position is unknown - move it back by"
+                " hand, then PARALLEL_LANE_SET LANE=%s STATE=parked"
+                % (lane.name, lane.name))
+        # Remaining distance in front of the staging point
+        in_head = 0.
+        if from_loaded:
+            in_head = max(-self._staged_point(lane), lane.load_distance
+                          + lane.toolhead_offset - pulled)
+        travel = lane.staged_travel
         lane.motor.acquire()
         try:
-            lane.set_state(LANE_BUSY)
-            if from_loaded:
-                op.set_phase("retract from head")
-                self._lane_move(op, lane, -(lane.load_distance
-                                            + lane.toolhead_offset))
-            op.set_phase("park")
-            if lane.staged_sensor is not None and \
-               lane.staged_sensor.get_state():
-                req = self._lane_seek(op, lane, -(lane.staged_distance
-                                                  + lane.seek_extra),
-                                      lane.staged_sensor, False, 0.)
+            op.begin_lane(lane)
+            if sensor is not None:
+                op.set_phase("retract to staged sensor")
+                expect = max(1., in_head + lane.staged_offset)
+                req = self._lane_seek(op, lane, -expect, sensor, False, 0.)
                 if req.result != 'triggered' and self.can_pause:
                     lane.set_state(LANE_ERROR, "staged sensor did not clear")
                     raise LaneError("lane %s: staged sensor did not clear"
                                     % (lane.name,))
-                self._lane_move(op, lane, -(lane.staged_distance
-                                            + lane.staged_offset
-                                            - lane.seek_window
-                                            + lane.park_extra))
+                dist = lane.staged_distance
+            elif from_loaded:
+                dist = in_head + self._staged_point(lane)
             else:
-                self._lane_move(op, lane, -(lane.staged_distance
-                                            + lane.park_extra))
+                # Known travel, or the nominal one after a restart
+                dist = travel if travel > 0. else self._staged_point(lane)
+            op.set_phase("park")
+            self._lane_move(op, lane, -(dist + lane.park_extra))
             lane.staged_travel = 0.
-            lane.set_state(LANE_PARKED)
-            return LANE_PARKED
+            lane.ref_travel = None
+            if lane.gate_sensor is not None and self.can_pause and \
+               not lane.gate_sensor.get_state():
+                lane.set_state(LANE_EMPTY)
+                self.respond("parallel: lane %s left its gate sensor while"
+                             " parking - check staged_distance/park_extra"
+                             % (lane.name,))
+            else:
+                lane.set_state(LANE_PARKED)
+            return lane.state
         finally:
             lane.motor.release()
     def _proc_load_to_head(self, op, lane):
@@ -855,15 +1223,19 @@ class ParallelLanes(object):
         if head.loaded_lane is not None and head.loaded_lane is not lane:
             raise LaneError("head %s holds lane %s"
                             % (head.name, head.loaded_lane.name))
+        sensor = lane.get_sensor_for_toolhead()
+        if sensor is not None and self.can_pause and sensor.get_state():
+            # The seek would report success without moving anything
+            raise LaneError("head %s: toolhead sensor already sees filament"
+                            " - the head is not empty" % (head.name,))
         lane.motor.acquire()
         try:
-            lane.set_state(LANE_BUSY)
+            op.begin_lane(lane)
             op.set_phase("load to head")
-            sensor = lane.get_sensor_for_toolhead()
             if sensor is not None:
-                req = self._lane_seek(op, lane, lane.load_distance
-                                      + lane.seek_extra, sensor, True,
-                                      lane.toolhead_offset)
+                req = self._lane_seek(op, lane, lane.load_distance, sensor,
+                                      True, lane.toolhead_offset,
+                                      lane.load_seek_speed)
                 if req.result != 'triggered' and self.can_pause:
                     lane.set_state(LANE_ERROR, "toolhead sensor not reached")
                     raise LaneError("lane %s: toolhead sensor not reached"
@@ -871,72 +1243,92 @@ class ParallelLanes(object):
             else:
                 self._lane_move(op, lane, lane.load_distance
                                 + lane.toolhead_offset)
-            head.loaded_lane = lane
-            lane.set_state(LANE_LOADED)
+            self._set_loaded(head, lane)
         finally:
             lane.motor.release()
-        self.notify(lane, lane.on_loaded_template)
         return LANE_LOADED
+    def _set_loaded(self, head, lane):
+        head.loaded_lane = lane
+        head.needs_prime = True
+        lane.ref_travel = None
+        lane.loaded_by = 'parallel'
+        lane.set_state(LANE_LOADED)
+        if lane.compat is not None:
+            lane.compat.note_loaded(lane)
+        self.notify(lane, lane.on_loaded_template)
+    def _set_unloaded(self, head, lane):
+        head.loaded_lane = None
+        if lane.compat is not None:
+            lane.compat.note_unloaded(lane)
+        self.notify(lane, lane.on_unloaded_template)
     def _proc_prepare(self, op, head, lane):
         """Background: make parked head 'head' hold lane 'lane' in its gears.
 
         Never touches the toolhead planner - every motion is background
         motion on the lane motor and on the leased (parked) head extruder.
         """
-        if head.is_active():
-            raise LaneError("head %s is active - can not prepare in the"
-                            " background" % (head.name,))
+        self._check_head_parked(head)
         if head.loaded_lane is lane and lane.state == LANE_LOADED:
             return 'ready'
         # Check the target lane before touching the head
-        if lane.gate_sensor is not None and not lane.gate_sensor.get_state():
-            lane.set_state(LANE_EMPTY)
-            raise LaneError("lane %s: no filament at gate" % (lane.name,))
         if lane.state == LANE_ERROR:
             raise LaneError("lane %s is in error state (%s)"
                             % (lane.name, lane.error))
+        self._check_free(lane)
+        self._check_gate(lane)
         head.suppress_runout(True)
-        restore_temp = None
         try:
             old = head.loaded_lane
             if old is not None and old is not lane:
-                op.set_phase("unload %s" % (old.name,))
-                if old.is_busy():
-                    old.op.wait()
-                if head.idle_unload == 'none':
-                    raise LaneError("head %s holds %s and idle_unload is"
-                                    " 'none'" % (head.name, old.name))
-                if head.idle_unload == 'retract' and head.idle_unload_temp:
-                    cur, target = head.get_target_temp()
-                    restore_temp = target
-                    op.set_phase("heat for unload")
-                    head.heat_and_wait(op, head.idle_unload_temp)
-                op.set_phase("extruder retract")
-                self._extruder_move(op, head, -head.idle_unload_distance,
-                                    head.idle_unload_speed)
-                head.loaded_lane = None
-                self._proc_park(op, old, from_loaded=True)
-                self.notify(old, old.on_unloaded_template)
+                self._unload_parked_head(op, head, old)
             op.check()
-            if lane.state != LANE_STAGED:
-                if lane.is_busy() and lane.op is not op:
-                    lane.op.wait()
-                self._proc_stage(op, lane)
+            self._proc_stage(op, lane)
             op.check()
+            self._check_head_parked(head)
             self._proc_load_to_head(op, lane)
-            if head.grip_distance > 0.:
-                if head.grip_requires_heat and head.idle_load_temp:
+            v = self.materials.value
+            grip = self._grip_distance(head, lane)
+            if grip > 0.:
+                temp = v(lane, 'load_temp', head.idle_load_temp)
+                if head.grip_requires_heat and temp:
                     op.set_phase("heat for grip")
-                    head.heat_and_wait(op, head.idle_load_temp)
+                    head.heat_and_wait(op, temp)
                 op.set_phase("grip")
-                self._combined_move(op, head, lane, head.grip_distance,
-                                    head.grip_speed)
+                self._combined_move(op, head, lane, grip,
+                                    v(lane, 'grip_speed', head.grip_speed))
+                self._release_lane_motor(lane)
+            head.restore_heat(v(lane, 'standby_temp'))
             return 'ready'
         finally:
-            if restore_temp is not None:
-                heater = head.get_extruder().get_heater()
-                self.set_heater_temp(heater, restore_temp)
-            head.suppress_runout(False)
+            head.restore_heat()
+            if head.loaded_lane is not None:
+                head.suppress_runout(False)
+            # else: an empty head would pause the print - its runout sensor
+            # stays muted until the head is loaded or activated
+    def _unload_parked_head(self, op, head, old):
+        op.set_phase("unload %s" % (old.name,))
+        if head.idle_unload == 'none':
+            raise LaneError("head %s holds %s and idle_unload is 'none'"
+                            % (head.name, old.name))
+        v = self.materials.value
+        head.residue = self.materials.describe(old)
+        temp = v(old, 'unload_temp', head.idle_unload_temp)
+        distance = v(old, 'unload_distance', head.idle_unload_distance)
+        speed = v(old, 'unload_speed', head.idle_unload_speed)
+        if head.idle_unload == 'retract' and temp:
+            op.set_phase("heat for unload")
+            head.heat_and_wait(op, temp)
+        op.set_phase("extruder retract")
+        op.begin_lane(old)
+        if getattr(old.motor, 'can_retract', True):
+            # Lane and extruder pull together, otherwise the holding lane
+            # motor would make the filament buckle
+            self._combined_move(op, head, old, -distance, speed)
+        else:
+            self._extruder_move(op, head, -distance, speed)
+        self._set_unloaded(head, old)
+        self._proc_park(op, old, True,
+                        distance - self._grip_distance(head, old))
     # Operation launchers
     def start_op(self, obj, name, func, *args):
         if obj.op is not None and not obj.op.done:
@@ -945,124 +1337,205 @@ class ParallelLanes(object):
         op = LaneOp(self, name, func, *args)
         obj.op = op
         return op
+    def start_prepare(self, head, lane, note=""):
+        op = self.start_op(head, "prepare %s<-%s%s" % (
+            head.name, lane.name, note), self._proc_prepare, head, lane)
+        # The operation owns both lanes until it is finished
+        for l in (lane, head.loaded_lane):
+            if l is None or l.op is op:
+                continue
+            if l.is_busy():
+                op.wait_for.append(l.op)
+            l.op = op
+        return op
     def stage_lane(self, lane):
         if lane.is_busy():
             return lane.op
         return self.start_op(lane, "stage %s" % (lane.name,),
                              self._proc_stage, lane)
-    def prepare(self, tool):
+    def prepare(self, tool, defer=True):
         """Best background preparation for 'tool'."""
         lane = self.lane_for_tool(tool)
         head = lane.head
+        if defer and self.materials.defer(tool, lane):
+            return None         # started later (preload_lead_time)
+        if lane.compat is not None and not lane.is_busy():
+            lane.compat.refresh(lane)
         if head.loaded_lane is lane and lane.state == LANE_LOADED:
+            return None
+        if lane.stage_only or not self.prepare_on_idle_heads:
+            if lane.state == LANE_PARKED:
+                return self.stage_lane(lane)
             return None
         if head.is_active():
             if self.stage_same_head and lane.state == LANE_PARKED:
                 return self.stage_lane(lane)
             return None
-        if not self.prepare_on_idle_heads:
-            if lane.state == LANE_PARKED:
-                return self.stage_lane(lane)
-            return None
         if head.is_busy():
             return head.op
-        op = self.start_op(head, "prepare %s<-%s" % (head.name, lane.name),
-                           self._proc_prepare, head, lane)
-        lane.op = op
-        return op
+        return self.start_prepare(head, lane)
     def _wait_obj(self, obj, timeout):
         if obj.op is None or obj.op.done:
             return True
         if not self.can_pause:
             return True
         return obj.op.wait(timeout)
+    def _finish_op(self, op, what):
+        """Command context: wait for op, raise if it did not work."""
+        if not self.can_pause:
+            return
+        if not op.wait(self.wait_timeout):
+            op.cancel_requested = True
+            raise self.printer.command_error("%s: timeout (%s, %s)" % (
+                what, op.name, op.phase))
+        if op.error:
+            raise self.printer.command_error("%s: %s" % (what, op.error))
+    # Lane motor / extruder synchronization (command context, flushes)
+    def _sync_lane(self, lane, head):
+        if lane.motor.can_sync() and not lane.synced:
+            lane.motor.sync_to_extruder(head.extruder_name)
+            lane.synced = True
+    def _unsync_lane(self, lane):
+        if lane.synced:
+            lane.motor.sync_to_extruder(None)
+            lane.synced = False
     # Tool change (G-Code command context - blocking is allowed here)
     def change_tool(self, tool, gcmd=None):
         lane = self.lane_for_tool(tool)
         head = lane.head
+        if lane.stage_only:
+            raise self.printer.command_error(
+                "Lane %s is only staged by Klipper Parallel - its tool changes"
+                " belong to %s.  Use T%d (post-processor without --replace-t)"
+                " or set stage_only: False" % (lane.name, lane.driver, tool))
+        self._note_tools([tool])
+        self.materials.arrived(tool)
         if self.current_tool == tool and head.is_active() and \
            head.loaded_lane is lane:
             return 'noop'
         if head.is_active():
-            result = self._change_same_head(head, lane)
+            result = self._change_same_head(head, lane, tool)
         else:
-            result = self._change_other_head(head, lane)
+            result = self._change_other_head(head, lane, tool)
         self.current_tool = tool
         self._advance_sequence(tool)
         if self.auto_prepare:
             self.prepare_next()
         return result
-    def _change_other_head(self, head, lane):
+    def _change_params(self, head, lane, tool, old=None):
+        res = {'HEAD': head.name, 'HEAD_INDEX': head.index,
+               'EXTRUDER': head.extruder_name, 'LANE': lane.name,
+               'OLD_LANE': old.name if old is not None else "",
+               'NEW_LANE': int(head.needs_prime),
+               'GRIP_DISTANCE': self._grip_distance(head, lane)}
+        res.update(self.materials.template_params(head, lane, tool, old))
+        return res
+    def _grip_distance(self, head, lane):
+        return self.materials.value(lane, 'grip_distance',
+                                    head.grip_distance)
+    def _change_other_head(self, head, lane, tool):
         # Wait for (or run) the background preparation of the target head
         if head.is_busy():
             self.respond("parallel: waiting for %s" % (head.op.name,))
             if not self._wait_obj(head, self.wait_timeout):
+                head.op.cancel_requested = True
                 raise self.printer.command_error(
                     "Timeout waiting for %s" % (head.op.name,))
         if not (head.loaded_lane is lane and lane.state == LANE_LOADED):
             # Not prepared in time (or preparation failed) - run it now
             self.changes_inline += 1
-            op = self.start_op(head, "prepare %s<-%s (inline)"
-                               % (head.name, lane.name),
-                               self._proc_prepare, head, lane)
-            lane.op = op
-            if self.can_pause:
-                op.wait(self.wait_timeout)
-            if op.error:
-                raise self.printer.command_error(
-                    "Unable to prepare %s: %s" % (head.name, op.error))
+            op = self.start_prepare(head, lane, " (inline)")
+            self._finish_op(op, "Unable to prepare %s" % (head.name,))
         else:
             self.changes_fast += 1
-        params = {'HEAD': head.name, 'HEAD_INDEX': head.index,
-                  'EXTRUDER': head.extruder_name, 'LANE': lane.name}
+        params = self._change_params(head, lane, tool)
+        prev = self.active_head()
         self._run_template(self.change_template, params)
-        if lane.sync_when_loaded and lane.motor.can_sync():
-            lane.motor.sync_to_extruder(head.extruder_name)
+        if prev is not None and prev is not head and \
+           prev.loaded_lane is not None:
+            # The old lane has to be free for background operations
+            self._unsync_lane(prev.loaded_lane)
+        if lane.sync_when_loaded:
+            self._sync_lane(lane, head)
         self._run_template(self.arrival_template, params)
+        self._note_primed(head)
         return 'fast'
-    def _change_same_head(self, head, lane):
+    def _change_same_head(self, head, lane, tool):
         if head.loaded_lane is lane:
             return 'noop'
         self.changes_inline += 1
-        params = {'HEAD': head.name, 'HEAD_INDEX': head.index,
-                  'EXTRUDER': head.extruder_name, 'LANE': lane.name,
-                  'OLD_LANE': head.loaded_lane.name if head.loaded_lane
-                  else ""}
+        if lane.state == LANE_ERROR:
+            # Do not empty the head for a lane that can not be loaded
+            raise self.printer.command_error("Lane %s is in error state (%s)"
+                                             % (lane.name, lane.error))
         old = head.loaded_lane
+        params = self._change_params(head, lane, tool, old)
+        params['NEW_LANE'] = 1
         if old is not None:
-            if old.sync_when_loaded and old.motor.can_sync():
-                old.motor.sync_to_extruder(None)
-            # User tip forming / cutting / extruder retract
-            self._run_template(self.unload_template, params)
-            head.loaded_lane = None
+            if old.is_busy():
+                self._finish_op(old.op, "Unload failed")
+            # User tip forming / cutting / extruder retract.  The old lane
+            # follows the extruder so it does not hold the filament back.
+            self._sync_lane(old, head)
+            e_pos = self._active_e_position()
+            try:
+                self._run_template(self.unload_template, params)
+            finally:
+                self._unsync_lane(old)
+            pulled = max(0., e_pos - self._active_e_position())
+            self._set_unloaded(head, old)
             op = self.start_op(old, "park %s" % (old.name,), self._proc_park,
-                               old, True)
-            if self.can_pause:
-                op.wait(self.wait_timeout)
-            if op.error:
-                raise self.printer.command_error("Unload failed: %s"
-                                                 % (op.error,))
+                               old, True, pulled)
+            self._finish_op(op, "Unload failed")
         # The new lane is usually already staged in the background
-        if lane.is_busy():
-            self._wait_obj(lane, self.wait_timeout)
+        if not self._wait_obj(lane, self.wait_timeout):
+            raise self.printer.command_error("Timeout waiting for %s"
+                                             % (lane.op.name,))
         op = self.start_op(lane, "load %s" % (lane.name,),
                            self._proc_load_after_stage, lane)
-        if self.can_pause:
-            op.wait(self.wait_timeout)
-        if op.error:
-            raise self.printer.command_error("Load failed: %s" % (op.error,))
-        if lane.sync_when_loaded and lane.motor.can_sync():
-            lane.motor.sync_to_extruder(head.extruder_name)
-        self._run_template(self.load_template, params)
+        self._finish_op(op, "Load failed")
+        self._push_into_head(head, lane, params)
+        self._note_primed(head)
         return 'inline'
+    def _active_e_position(self):
+        # Commanded position (not affected by G92), does not flush anything
+        return self.printer.lookup_object('toolhead').get_position()[3]
+    def _push_into_head(self, head, lane, params):
+        # load_gcode pulls the filament into the gears of the ACTIVE head -
+        # the lane has to follow
+        if lane.motor.can_sync():
+            self._sync_lane(lane, head)
+            self._run_template(self.load_template, params)
+            if not lane.sync_when_loaded:
+                self._unsync_lane(lane)
+                self._release_lane_motor(lane)
+            return
+        grip = self._grip_distance(head, lane)
+        if not getattr(lane.motor, 'can_retract', True) or grip <= 0.:
+            self._run_template(self.load_template, params)
+            return
+        lane.motor.acquire()
+        try:
+            speed = self.materials.value(lane, 'grip_speed', head.grip_speed)
+            req = lane.motor.move(grip, speed, head.extruder_accel)
+            self._run_template(self.load_template, params)
+            self._wait_req(None, req)
+        finally:
+            lane.motor.release()
+    def _note_primed(self, head):
+        head.needs_prime = False
+        self.request_save()
     def _proc_load_after_stage(self, op, lane):
-        if lane.state != LANE_STAGED:
-            self._proc_stage(op, lane)
+        self._proc_stage(op, lane)
         return self._proc_load_to_head(op, lane)
     # Sequence handling
+    def _note_tools(self, tools):
+        for cb in self.sequence_callbacks:
+            cb(tools)
     def set_sequence(self, seq):
         self.sequence = list(seq)
         self.seq_index = -1
+        self._note_tools(self.sequence)
     def _advance_sequence(self, tool):
         if not self.sequence:
             return
@@ -1125,6 +1598,7 @@ class ParallelLanes(object):
             'ops_completed': self.ops_completed,
             'ops_failed': self.ops_failed,
             'last_error': self.last_error,
+            'tools': self.materials.get_status(eventtime),
         }
     # G-Code commands
     def _register_commands(self):
@@ -1166,7 +1640,8 @@ class ParallelLanes(object):
         self.debug("T%d -> %s" % (tool, res))
     def cmd_PARALLEL_PREPARE(self, gcmd):
         tool = self._get_tool(gcmd)
-        op = self.prepare(tool)
+        now = gcmd.get_int('NOW', 0) or gcmd.get_int('WAIT', 0)
+        op = self.prepare(tool, defer=not now)
         if op is not None and gcmd.get_int('WAIT', 0) and self.can_pause:
             op.wait(gcmd.get_float('TIMEOUT', self.wait_timeout))
     def cmd_PARALLEL_WAIT(self, gcmd):
@@ -1208,13 +1683,22 @@ class ParallelLanes(object):
     def cmd_PARALLEL_LANE_SET(self, gcmd):
         lane = self.lookup_lane(gcmd.get('LANE'))
         state = gcmd.get('STATE').lower()
-        if state not in LANE_STATES:
+        if state not in LANE_STATES or state == LANE_BUSY:
             raise gcmd.error("Invalid state '%s'" % (state,))
+        if lane.is_busy():
+            raise gcmd.error("lane %s is busy with %s" % (lane.name,
+                                                          lane.op.name))
+        lane.staged_travel = 0.
+        lane.ref_travel = None
+        if state == LANE_STAGED:
+            lane.staged_travel = gcmd.get_float('TRAVEL',
+                                                self._staged_point(lane))
         if state == LANE_LOADED:
             other = lane.head.loaded_lane
             if other is not None and other is not lane:
                 other.set_state(LANE_PARKED)
             lane.head.loaded_lane = lane
+            lane.loaded_by = 'parallel'
         elif lane.head.loaded_lane is lane:
             lane.head.loaded_lane = None
         lane.set_state(state)
@@ -1224,12 +1708,20 @@ class ParallelLanes(object):
         if lane.head is not head:
             raise gcmd.error("lane %s does not feed %s" % (lane.name,
                                                            head.name))
-        op = self.start_op(head, "prepare %s<-%s" % (head.name, lane.name),
-                           self._proc_prepare, head, lane)
-        lane.op = op
+        if lane.stage_only:
+            raise gcmd.error("lane %s is only staged by Klipper Parallel"
+                             " (stage_only)" % (lane.name,))
+        op = self.start_prepare(head, lane)
         if gcmd.get_int('WAIT', 0) and self.can_pause:
             op.wait(self.wait_timeout)
     def cmd_PARALLEL_CANCEL(self, gcmd):
+        # PLAN=1: forget the upcoming tool changes, but let operations that
+        # already run finish
+        self.sequence = []
+        self.seq_index = -1
+        self.materials.clear()
+        if gcmd.get_int('PLAN', 0):
+            return
         for obj in list(self.lanes.values()) + list(self.heads.values()):
             if obj.op is not None and not obj.op.done:
                 obj.op.cancel_requested = True
@@ -1262,6 +1754,7 @@ class ParallelLanes(object):
         self.tool_map[tool] = lane
         if tool not in lane.tools:
             lane.tools.append(tool)
+        self._note_tools([])
         gcmd.respond_info("parallel: T%d -> lane %s (head %s)"
                           % (tool, lane.name, lane.head_name))
     def cmd_PARALLEL_STATUS(self, gcmd):

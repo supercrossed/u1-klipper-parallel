@@ -28,7 +28,15 @@ def make_gcode(path, tools=(0, 3, 0, 2, 1, 0, 3), layers=20, seed=1):
                                                      rnd.choice([6000, 9000])))
             x, y = nx, ny
     out.append("M104 S0")
-    open(path, 'w').write("\n".join(out) + "\n")
+    # Settings block as written by OrcaSlicer at the end of the file
+    out += ["; CONFIG_BLOCK_START",
+            '; filament_type = PLA;PETG;"PLA Silk";PETG-CF',
+            "; idle_temperature = 0,0,0,175",
+            "; nozzle_temperature = 215,245,220,255",
+            "; nozzle_temperature_initial_layer = 220,245,220,260",
+            "; CONFIG_BLOCK_END"]
+    with open(path, 'w') as f:
+        f.write("\n".join(out) + "\n")
 
 def run(*args):
     return subprocess.run([sys.executable, SCRIPT] + list(args),
@@ -42,7 +50,69 @@ class PostProcessTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir)
     def lines(self):
-        return open(self.g).read().splitlines()
+        with open(self.g) as f:
+            return f.read().splitlines()
+    def test_materials(self):
+        run(self.g)
+        L = self.lines()
+        mats = [(i, l) for i, l in enumerate(L)
+                if l.startswith('PARALLEL_SET_MATERIAL')]
+        home = L.index('G28')
+        self.assertEqual([l for i, l in mats if i < home], [
+            'PARALLEL_SET_MATERIAL T=0 MATERIAL=PLA TEMP=220',
+            'PARALLEL_SET_MATERIAL T=1 MATERIAL=PETG TEMP=245',
+            'PARALLEL_SET_MATERIAL T=2 MATERIAL=PLA_Silk TEMP=220',
+            'PARALLEL_SET_MATERIAL T=3 MATERIAL=PETG-CF TEMP=260'
+            ' STANDBY=175'])
+        # Other temperatures from the second layer on
+        second = [i for i, l in enumerate(L) if l == ';LAYER_CHANGE'][1]
+        later = [(i, l) for i, l in mats if i > home]
+        self.assertEqual([l for i, l in later], [
+            'PARALLEL_SET_MATERIAL T=0 MATERIAL=PLA TEMP=215',
+            'PARALLEL_SET_MATERIAL T=3 MATERIAL=PETG-CF TEMP=255'
+            ' STANDBY=175'])
+        self.assertTrue(all(second - 2 <= i < second for i, l in later))
+    def test_eta(self):
+        run(self.g)
+        L = self.lines()
+        changes = [(i, int(l[1:])) for i, l in enumerate(L)
+                   if re.match(r'^T\d+$', l)]
+        etas = []
+        for i, l in enumerate(L):
+            m = re.match(r'^PARALLEL_TOOL_ETA T=(\d+) ETA=(\d+)$', l)
+            if m:
+                etas.append((i, int(m.group(1)), int(m.group(2))))
+        self.assertTrue(etas)
+        for n, (line, tool) in enumerate(changes[1:], 1):
+            prev = max([i for i, t in changes[:n] if t == tool] or [0])
+            mine = [e for i, t, e in etas if t == tool and prev < i < line]
+            # Counts down to the change
+            self.assertGreaterEqual(len(mine), 2)
+            self.assertEqual(mine, sorted(mine, reverse=True))
+            self.assertLessEqual(mine[-1], 12)
+        # Known before the sequence starts the first preload
+        seq = [i for i, l in enumerate(L) if 'SET_SEQUENCE' in l][0]
+        self.assertEqual(set(t for i, t, e in etas if i < seq), {1, 2, 3})
+    def test_switches(self):
+        run('--no-eta', '--no-materials', self.g)
+        L = '\n'.join(self.lines())
+        self.assertNotIn('PARALLEL_TOOL_ETA', L)
+        self.assertNotIn('PARALLEL_SET_MATERIAL', L)
+        self.assertIn('PARALLEL_SET_SEQUENCE', L)
+    def test_bytes_are_kept(self):
+        # UTF-8, Latin-1 and Windows line endings survive unchanged
+        raw = (b"; Gr\xc3\xbc\xc3\x9fe\r\n; M\xfcll\r\nG28\r\nT0\r\n"
+               b"G1 X10 E1 F600\r\nT1\r\nG1 X20 E1\r\n")
+        with open(self.g, 'wb') as f:
+            f.write(raw)
+        r = run(self.g)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.g, 'rb') as f:
+            out = f.read().split(b'\n')
+        kept = [l for l in out if not l.startswith(b'PARALLEL_')
+                and b'parallel_preload' not in l]
+        self.assertEqual(b'\n'.join(kept), raw)
+        self.assertIn(b'PARALLEL_SET_SEQUENCE SEQ=0,1 PREPARE=0 ; 2 tool changes', out)
     def test_prepare_and_replace(self):
         r = run('--replace-t', '--lookahead', '2', '--printer-cfg',
                 LANES_CFG, self.g)

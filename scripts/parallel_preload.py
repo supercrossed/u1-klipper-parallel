@@ -29,6 +29,10 @@
 #   * finds every tool change (bare "T<n>" lines, as emitted by Orca for the
 #     Snapmaker U1 and most multi-tool printers)
 #   * estimates the print time of every line
+#   * inserts PARALLEL_SET_MATERIAL T=<tool> MATERIAL=<type> TEMP=<C> from
+#     the filament settings the slicer writes into the file
+#   * inserts PARALLEL_TOOL_ETA T=<tool> ETA=<s> so the printer can preheat
+#     and preload in time for the upcoming swap
 #   * inserts PARALLEL_SET_SEQUENCE SEQ=... before the first move so the
 #     printer knows the whole tool plan
 #   * inserts PARALLEL_PREPARE T=<next tool> right after each tool change
@@ -39,15 +43,22 @@
 #     G-Code" - no background requests at all
 #   * reports how many changes will be fast/inline for a given lane layout
 
-import argparse, base64, math, os, re, shlex, sys, tempfile, time
+import argparse, base64, bisect, math, os, re, shlex, shutil, sys, tempfile, time
 
-VERSION = "1.0"
+VERSION = "1.1"
 MARKER = "; processed by parallel_preload"
 T_RE = re.compile(r"^\s*T(\d+)\s*(;.*)?$")
 G_RE = re.compile(r"^\s*([GM])(\d+)(?:\.\d+)?\b(.*)$", re.IGNORECASE)
 PARAM_RE = re.compile(r"([A-Za-z])\s*(-?[\d.]+(?:[eE][-+]?\d+)?)")
+# How far before a tool change the printer is told when it happens (s)
+ETA_STEPS = (300., 180., 120., 90., 60., 45., 30., 20., 10.)
 LAYER_RE = re.compile(r"^;\s*(LAYER_CHANGE|LAYER:|CHANGE_LAYER)", re.I)
 SVL_RE = re.compile(r"SET_VELOCITY_LIMIT\b.*?\bACCEL=(\d+(?:\.\d+)?)", re.I)
+
+def open_gcode(path, mode='r'):
+    # Keep every byte (any encoding, any line ending) of the slicer's file
+    return open(path, mode, encoding='utf-8', errors='surrogateescape',
+                newline='\n')
 
 def log(msg):
     sys.stderr.write("parallel_preload: %s\n" % (msg,))
@@ -152,7 +163,9 @@ def read_lane_layout(cfg_path):
         if section is not None and head is not None:
             for t in tools:
                 layout[t] = (section, head)
-    for raw in open(cfg_path, errors='replace'):
+    with open(cfg_path, encoding='utf-8', errors='replace') as f:
+        lines = f.read().splitlines()
+    for raw in lines:
         line = raw.split('#', 1)[0].rstrip()
         m = re.match(r"^\[(\w+)\s+([^\]]+)\]", line)
         if m:
@@ -176,6 +189,60 @@ def read_lane_layout(cfg_path):
     return layout
 
 ######################################################################
+# Filament settings (written by Orca / Prusa style slicers)
+######################################################################
+
+# our name -> slicer settings, the first one found is used
+SETTINGS = {
+    'material': ('filament_type',),
+    'temp': ('nozzle_temperature', 'temperature'),
+    'first_temp': ('nozzle_temperature_initial_layer',
+                   'first_layer_temperature'),
+    'standby': ('idle_temperature',)}
+SETTING_RE = re.compile(r"^;\s*(%s)\s*=\s*(.*)$" % (
+    "|".join(n for names in SETTINGS.values() for n in names),))
+
+def parse_settings(found):
+    """{setting: raw value} -> [{'material', 'temp', ...} per tool]"""
+    columns = {}
+    for key, names in SETTINGS.items():
+        for name in names:
+            if name in found:
+                columns[key] = [v.strip().strip('"') for v in re.split(
+                    r"[;,]", found[name])]
+                break
+    count = max([len(c) for c in columns.values()] or [0])
+    tools = []
+    for i in range(count):
+        info = {}
+        for key, values in columns.items():
+            value = values[i] if i < len(values) else ''
+            if key != 'material':
+                try:
+                    value = float(value)
+                except ValueError:
+                    continue
+            if value:
+                info[key] = value
+        tools.append(info)
+    return tools
+
+def material_command(tool, info, temp_key):
+    """PARALLEL_SET_MATERIAL line, or None if nothing is known"""
+    name = re.sub(r"[^\w+.\-]", "_", info.get('material', ''))
+    temp = info.get(temp_key) or info.get('temp') or info.get('first_temp')
+    if not name and not temp:
+        return None
+    cmd = "PARALLEL_SET_MATERIAL T=%d" % (tool,)
+    if name:
+        cmd += " MATERIAL=%s" % (name,)
+    if temp:
+        cmd += " TEMP=%.0f" % (temp,)
+    if info.get('standby'):
+        cmd += " STANDBY=%.0f" % (info['standby'],)
+    return cmd
+
+######################################################################
 # Processing
 ######################################################################
 
@@ -193,10 +260,18 @@ def scan(path, accel, max_v):
     line_times = []
     move_info = {}
     processed = False
-    with open(path, 'r', errors='replace') as f:
+    settings = {}
+    layer_lines = []
+    with open_gcode(path) as f:
         for n, line in enumerate(f):
             if line.startswith(MARKER):
                 processed = True
+            if line.startswith(';'):
+                m = SETTING_RE.match(line)
+                if m:
+                    settings[m.group(1)] = m.group(2)
+                elif len(layer_lines) < 2 and LAYER_RE.match(line):
+                    layer_lines.append(n)
             m = T_RE.match(line)
             if m:
                 changes.append(ToolChange(len(changes), n, int(m.group(1)),
@@ -213,7 +288,8 @@ def scan(path, accel, max_v):
             line_times.append(est.time)
     return {'changes': changes, 'first_cmd': first_cmd_line or 0,
             'times': line_times, 'moves': move_info,
-            'total_time': est.time, 'processed': processed}
+            'total_time': est.time, 'processed': processed,
+            'materials': parse_settings(settings), 'layers': layer_lines}
 
 def plan_insertions(scan_res, args, layout):
     """Return {line_no: [lines to insert BEFORE that line]} and
@@ -226,9 +302,13 @@ def plan_insertions(scan_res, args, layout):
     report = []
     seq = [c.tool for c in changes]
     first = scan_res['first_cmd']
+    if args.mode != 'none' and not args.no_materials:
+        plan_materials(scan_res, before, report)
+    if args.mode != 'none' and not args.no_eta:
+        plan_eta(scan_res, before, after)
     if args.mode != 'none':
         before.setdefault(first, []).append(
-            "PARALLEL_SET_SEQUENCE SEQ=%s ; %d tool changes"
+            "PARALLEL_SET_SEQUENCE SEQ=%s PREPARE=0 ; %d tool changes"
             % (",".join(str(t) for t in seq), len(seq)))
     spread_tools = set()
     if args.spread_axis:
@@ -310,6 +390,51 @@ def plan_insertions(scan_res, args, layout):
                       % (len(changes), scan_res['total_time'] / 60.))
     return before, after, replace, spread, report
 
+def plan_materials(scan_res, before, report):
+    """Tell the printer type and temperature of the filament of each tool."""
+    materials = scan_res['materials']
+    layers = scan_res['layers']
+    used = sorted(set(c.tool for c in scan_res['changes']))
+    names = []
+    for tool in used:
+        info = materials[tool] if tool < len(materials) else {}
+        cmd = material_command(tool, info, 'first_temp')
+        if cmd is None:
+            continue
+        names.append("T%d %s" % (tool, info.get('material', '?')))
+        before.setdefault(scan_res['first_cmd'], []).append(cmd)
+        other = material_command(tool, info, 'temp')
+        if other != cmd and len(layers) > 1:
+            before.setdefault(layers[1], []).append(other)
+    if names:
+        report.append("materials: " + ", ".join(names))
+
+def plan_eta(scan_res, before, after):
+    """Repeat the remaining time to each change, so the printer can preheat
+    (preheat_time) and preload (preload_lead_time) at the right moment."""
+    times = scan_res['times']
+    last_use = {}
+    for c in scan_res['changes']:
+        prev = last_use.get(c.tool)
+        last_use[c.tool] = c
+        t0, line0 = (prev.time, prev.line_no + 1) if prev is not None \
+            else (0., scan_res['first_cmd'])
+        if c.index == 0 or c.time - t0 < 1.:
+            continue
+        marks = [(line0, c.time - t0)]
+        for step in ETA_STEPS:
+            if c.time - step <= t0:
+                continue
+            line = max(line0, bisect.bisect_left(times, c.time - step))
+            if line0 < line < c.line_no:
+                marks.append((line, c.time - times[line - 1]))
+        done = set()
+        for line, eta in marks:
+            if line not in done:
+                done.add(line)
+                before.setdefault(line, []).append(
+                    "PARALLEL_TOOL_ETA T=%d ETA=%.0f" % (c.tool, eta))
+
 def plan_spread(scan_res, args, before, after):
     """Distribute a staging distance over print moves (virtual axis)."""
     axis_map = {}
@@ -368,7 +493,7 @@ def plan_spread(scan_res, args, before, after):
     return spread
 
 def write_output(src, dst, before, after, replace, spread, report, args):
-    with open(src, 'r', errors='replace') as fin, open(dst, 'w') as fout:
+    with open_gcode(src) as fin, open_gcode(dst, 'w') as fout:
         fout.write("%s v%s %s\n" % (MARKER, VERSION,
                                     time.strftime("%Y-%m-%d %H:%M:%S")))
         for line in report:
@@ -408,6 +533,7 @@ def process(path, args, out_path=None):
     os.close(fd)
     try:
         write_output(path, tmp, before, after, replace, spread, report, args)
+        shutil.copymode(path, tmp)
         os.replace(tmp, target)
     finally:
         if os.path.exists(tmp):
@@ -433,6 +559,12 @@ def build_parser():
                    " the change instead of right after the previous one")
     p.add_argument('--replace-t', action='store_true',
                    help="replace T<n> with PARALLEL_TOOL_CHANGE T=<n>")
+    p.add_argument('--no-materials', action='store_true',
+                   help="do not send PARALLEL_SET_MATERIAL (filament type"
+                   " and temperatures found in the slicer settings)")
+    p.add_argument('--no-eta', action='store_true',
+                   help="do not insert PARALLEL_TOOL_ETA time hints"
+                   " (needed for preheat_time and preload_lead_time)")
     p.add_argument('--printer-cfg', help="printer.cfg (or include) with"
                    " [parallel_lane] sections for reports/head awareness")
     p.add_argument('--accel', type=float, default=5000.,
@@ -494,9 +626,20 @@ def moonraker_wrapper(argv):
             log("processing failed: %s" % (e,))
     # Hand over to the original metadata script (prints the JSON)
     if chain:
-        parts = shlex.split(chain)
-        os.execv(sys.executable, [sys.executable] + parts + rest)
+        cmd = [sys.executable] + split_command(chain) + rest
+        sys.stdout.flush()
+        sys.stderr.flush()
+        if os.name != 'nt':
+            os.execv(sys.executable, cmd)
+        # Windows (tests only): exec would return to the caller too early
+        import subprocess
+        sys.exit(subprocess.call(cmd))
     sys.exit(0)
+
+def split_command(cmd):
+    if os.name == 'nt':
+        return [p.strip('"') for p in shlex.split(cmd, posix=False)]
+    return shlex.split(cmd)
 
 def load_component(config):
     """Moonraker component entry point."""

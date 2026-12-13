@@ -1,0 +1,301 @@
+#!/usr/bin/env python3
+# Load every file of config/parallel in the real klippy (batch mode)
+#
+#   python3 test/parallel/run_config_tests.py [--dict atmega2560.dict]
+#
+# Every lane layout has to load, its macros have to run, and tool changes
+# with loaded heads have to go through.  Board specific pins are replaced by
+# pins of the test MCU, AFC / Happy Hare sections by small stand-ins.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import argparse, glob, json, os, re, shutil, subprocess, sys, tempfile
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, '..', '..'))
+CONFIG = os.path.join(ROOT, 'config', 'parallel')
+sys.path.insert(0, HERE)
+import make_test_dict
+
+# Stand-ins for the add-ons: just enough for sensors and motors
+STUBS = {
+    'AFC_hub.py': """
+class Hub:
+    def __init__(self, config):
+        config.get('switch_pin')
+        self.state = False
+    def get_status(self, eventtime):
+        return {'state': self.state}
+def load_config_prefix(config):
+    return Hub(config)
+""",
+    'AFC_stepper.py': """
+import stepper
+def load_config_prefix(config):
+    res = stepper.PrinterStepper(config)
+    config.get_printer().load_object(config, 'force_move')
+    return res
+""",
+    'fake_sensor.py': """
+class Helper:
+    filament_present = False
+    sensor_enabled = True
+    def note_filament_present(self, eventtime, state):
+        self.filament_present = state
+class Sensor:
+    def __init__(self, config):
+        self.runout_helper = Helper()
+        for name in config.getlist('names'):
+            config.get_printer().add_object(name, self)
+    def get_status(self, eventtime):
+        return {'filament_detected': False, 'enabled': True}
+def load_config(config):
+    return Sensor(config)
+"""}
+STUBS['mmu_stepper.py'] = STUBS['AFC_stepper.py']
+
+STEPPER = """
+[%s]
+step_pin: addon:PA%d
+dir_pin: addon:PB%d
+enable_pin: addon:PC%d
+microsteps: 16
+rotation_distance: 22.6
+"""
+
+HEADS = """
+[extruder%d]
+step_pin: addon:PK%d
+dir_pin: addon:PJ%d
+enable_pin: addon:PH%d
+microsteps: 16
+rotation_distance: 4.95
+nozzle_diameter: 0.400
+filament_diameter: 1.750
+heater_pin: addon:PL%d
+sensor_type: EPCOS 100K B57560G104F
+sensor_pin: addon:PF%d
+control: watermark
+min_temp: 0
+max_temp: 300
+max_extrude_only_distance: 200
+max_extrude_only_velocity: 100
+"""
+
+# The U1's own macros and commands that core/*.cfg uses
+U1 = """
+[respond]
+[force_move]
+[gcode_macro MOVE_TO_DISCARD_FILAMENT_POSITION]
+gcode:
+    G90
+    G1 X200 Y200 F12000
+[gcode_macro MOVE_TO_XY_IDLE_POSITION_EXTRUDER]
+gcode:
+    G90
+    G1 X190 Y150 F12000
+[gcode_macro INNER_CUTOFF_BASE_DISCARD]
+gcode:
+[gcode_macro INNER_ROUGHLY_CLEAN_NOZZLE_BASE_DISCARD]
+gcode:
+[gcode_macro INNER_DISCARD_FILAMENT_BASE_DISCARD]
+gcode:
+"""
+PICK = """
+[gcode_macro %s]
+gcode:
+    ACTIVATE_EXTRUDER EXTRUDER=extruder%s
+"""
+
+BEGIN = ['G28', 'G90', 'M83', 'G1 X50 Y50 Z5 F6000',
+         '_PRINT_START_PARALLEL']
+MATERIALS = ['PARALLEL_SET_MATERIAL T=%d MATERIAL="%s" TEMP=%d' % m
+             for m in ((0, 'PLA', 220), (1, 'PETG', 245), (4, 'Silk PLA', 225),
+                       (2, 'ABS', 260))]
+END = ['G1 X60 Y60 F6000', '_PRINT_END_PARALLEL', '_CANCEL_PRINT_PARALLEL',
+       'PARALLEL_STATUS']
+
+def loaded(lane):
+    return 'PARALLEL_LANE_SET LANE=%s STATE=loaded' % (lane,)
+
+# With both heads loaded a change is a swap plus purge.  The macros of the
+# lane change on the active head are called directly, time does not pass in
+# batch mode so background operations can not finish here.
+CHANGE = ['PARALLEL_SET_SEQUENCE SEQ=0,1,0 PREPARE=0',
+          'PARALLEL_TOOL_CHANGE T=1', 'G1 X70 Y70 E1 F3000',
+          'PARALLEL_TOOL_CHANGE T=0', 'G1 X50 Y50 E1 F3000',
+          '_PARALLEL_ACTIVE_UNLOAD UNLOAD_TEMP=210 UNLOAD_DISTANCE=60'
+          ' MATERIAL="Silk PLA"',
+          '_PARALLEL_ACTIVE_LOAD LOAD_TEMP=215 TEMP=220 PURGE_TEMP=245'
+          ' GRIP_DISTANCE=20 PURGE_LENGTH=75 NEW_LANE=1',
+          '_PARALLEL_ARRIVAL NEW_LANE=1 TEMP=220']
+
+LAYOUTS = {
+    'u1-steppers': [loaded('a0'), loaded('a1')] + CHANGE,
+    'u1-native-plus-stepper': [loaded('a0'), loaded('a1')] + CHANGE,
+    # 8 lanes on two heads: T4 is the first tool of the second head
+    'u1-afc': [loaded('lane1'), loaded('lane5')]
+              + [l.replace('T=1', 'T=4') for l in CHANGE],
+    'u1-happy-hare': [],
+    'u1-coprocessor': [loaded('b0'), loaded('b1')]
+                      + [l.replace('T=1', 'T=5').replace('T=0', 'T=4')
+                         for l in CHANGE],
+}
+
+class Tester(object):
+    def __init__(self, python, dictfile, tmp):
+        self.python, self.dict, self.tmp = python, dictfile, tmp
+        self.klippy = os.path.join(tmp, 'klippy')
+        shutil.copytree(os.path.join(ROOT, 'klippy'), self.klippy,
+                        ignore=shutil.ignore_patterns('__pycache__'))
+        for name, text in STUBS.items():
+            with open(os.path.join(self.klippy, 'extras', name), 'w') as f:
+                f.write(text)
+        self.failed = 0
+    def _fix_pins(self, text):
+        # gpio<n> of the example board -> a pin of the test MCU
+        def pin(m):
+            n = int(m.group(1))
+            return 'P%s%d' % ('ACLFGHJK'[n // 8], n % 8)
+        return re.sub(r'gpio(\d+)', pin, text)
+    def prepare(self, layout, tool_changes=None, custom=''):
+        cfgdir = os.path.join(self.tmp, 'cfg')
+        shutil.rmtree(cfgdir, ignore_errors=True)
+        shutil.copytree(os.path.join(HERE, 'batch'), cfgdir)
+        shutil.copytree(CONFIG, os.path.join(cfgdir, 'parallel'))
+        # The same steps as in the README
+        with open(os.path.join(CONFIG, 'parallel.cfg')) as f:
+            main = f.read()
+        line = '#[include parallel/lanes/%s.cfg]' % (layout,)
+        assert line in main, "parallel.cfg does not list " + layout
+        with open(os.path.join(cfgdir, 'parallel.cfg'), 'w') as f:
+            f.write(main.replace(line, line[1:]))
+        for fn in glob.glob(os.path.join(cfgdir, 'parallel', '*', '*.cfg')):
+            with open(fn) as f:
+                text = f.read()
+            if tool_changes is not None:
+                text = text.replace('tool_changes: framework',
+                                    'tool_changes: ' + tool_changes)
+            with open(fn, 'w') as f:
+                f.write(self._fix_pins(text))
+        cfg = ['[include u1min.cfg]', '[include parallel.cfg]',
+               '[mcu addon]\nserial: /dev/null', U1]
+        for i in range(2, 4):
+            cfg.append(HEADS % ((i,) + (i,) * 5))
+        for i in range(4):
+            cfg.append(PICK % ('PICK_EXTRUDER%s' % (i or '',), i or ''))
+        if layout == 'u1-afc':
+            cfg += ['[AFC_hub Turtle_%d]\nswitch_pin: PA0' % (i,) for i in (1, 2)]
+            cfg += [STEPPER % ('AFC_stepper lane%d' % (i + 1,), i, i, i)
+                    for i in range(8)]
+        elif layout == 'u1-happy-hare':
+            cfg.append("[fake_sensor]\nnames:"
+                       " filament_switch_sensor mmu_shared_exit")
+            cfg += [STEPPER % ('mmu_stepper mmu0_gear_%d' % (i,), i, i, i)
+                    for i in range(4)]
+        fn = os.path.join(cfgdir, 'test.cfg')
+        with open(fn, 'w') as f:
+            f.write('\n'.join(cfg + [custom]) + '\n')
+        return fn
+    def run(self, name, cfg, lines, mcus=(), error=None):
+        gcode = os.path.join(self.tmp, 'test.gcode')
+        log = os.path.join(self.tmp, 'test.log')
+        if os.path.exists(log):
+            os.unlink(log)
+        with open(gcode, 'w') as f:
+            f.write('\n'.join(lines) + '\n')
+        cmd = self.python + [
+            os.path.join(self.klippy, 'klippy.py'), cfg, '-i', gcode,
+            '-o', os.path.join(self.tmp, 'test.serial'), '-l', log,
+            '-d', self.dict]
+        for mcu in mcus:
+            cmd += ['-d', '%s=%s' % (mcu, self.dict)]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, timeout=120)
+        text = ''
+        if os.path.exists(log):
+            with open(log, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+        # Only the part after the start, not eg the memory locking attempt
+        text = text[max(0, text.find('start args:')):]
+        bad = res.returncode or re.search(r'Traceback|Unknown command', text)
+        if error is not None:
+            ok = bool(re.search(error, text))
+        else:
+            ok = not bad
+        print("%s %s" % ("PASS" if ok else "FAIL", name))
+        if not ok:
+            self.failed += 1
+            tail = text[text.find('=======================\n', 50):]
+            print(res.stdout.decode('utf-8', 'replace')[-1500:])
+            for m in re.finditer(r'Traceback|Unknown command', text):
+                print(text[max(0, m.start() - 300):m.start() + 1200])
+            print(tail[-3000:])
+        return text
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--dict', help="data dictionary of a real ATmega2560"
+                    " build (default: generated from the sources)")
+    ap.add_argument('--python', default=sys.executable,
+                    help="Python command that runs klippy")
+    ap.add_argument('--only', default='', help="only tests with this text")
+    opts = ap.parse_args()
+    tmp = tempfile.mkdtemp()
+    try:
+        dictfile = opts.dict
+        if dictfile is None:
+            dictfile = os.path.join(tmp, 'test.dict')
+            with open(dictfile, 'w') as f:
+                json.dump(make_test_dict.make_dict(), f)
+        t = Tester(opts.python.split('|'), os.path.abspath(dictfile), tmp)
+        for layout, lines in LAYOUTS.items():
+            if opts.only not in layout:
+                continue
+            mcus = ['addon']
+            if layout in ('u1-steppers', 'u1-native-plus-stepper'):
+                mcus.append('mmu')
+            mode = 'parallel' if layout == 'u1-afc' else None
+            t.run(layout, t.prepare(layout, mode),
+                  BEGIN + MATERIALS + lines + END, mcus)
+            if layout == 'u1-afc':
+                t.run(layout + ' (AFC changes the tools)', t.prepare(layout),
+                      BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,
+                      "only staged by Klipper Parallel")
+        if opts.only in 'examples':
+            cfg = t.prepare('u1-steppers')
+            for name, lines in (
+                    ('manual-stepper', ['SWEEP', 'G1 X80 Y80 F3000',
+                                        'BG_STEPPER STEPPER=my_motor'
+                                        ' DISTANCE=30']),
+                    ('mainline-toolchanger', [loaded('a0'),
+                                              '_PARALLEL_ARRIVAL NEW_LANE=1'
+                                              ' TEMP=220'])):
+                text = ['[include u1min.cfg]',
+                        '[include parallel/examples/%s.cfg]' % (name,)]
+                if name == 'mainline-toolchanger':
+                    text += ['[include parallel/core/macros.cfg]',
+                             '[include parallel/user/variables.cfg]',
+                             '[include parallel/user/materials.cfg]',
+                             '[include parallel/user/hooks.cfg]',
+                             '[respond]',
+                             '[fake_sensor]\nnames: filament_switch_sensor'
+                             ' t0_sensor, filament_switch_sensor t1_sensor']
+                with open(cfg, 'w') as f:
+                    f.write('\n'.join(text) + '\n')
+                # Pins that this example shares with the test printer
+                fn = os.path.join(os.path.dirname(cfg), 'parallel',
+                                  'examples', name + '.cfg')
+                with open(fn) as f:
+                    ex = f.read()
+                for a, b in (('PE5', 'PH3'), ('PD4', 'PH4'), ('PC13', 'PH6')):
+                    ex = ex.replace(a, b)
+                with open(fn, 'w') as f:
+                    f.write(ex)
+                t.run('examples/' + name, cfg, BEGIN[:4] + lines)
+        failed = t.failed
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print("%d failed" % (failed,) if failed else "all config tests passed")
+    sys.exit(1 if failed else 0)
+
+if __name__ == '__main__':
+    main()

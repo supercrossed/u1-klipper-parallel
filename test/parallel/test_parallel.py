@@ -105,9 +105,8 @@ class EngineSimTest(unittest.TestCase):
         self.assertEqual(lane.state, pl.LANE_STAGED)
         tip = path.tip('b0')
         # staged sensor at 500 + staged_offset 5.  The simulated sensor is
-        # polled by a reactor timer (2ms nominal, up to ~40ms late under CPU
-        # load) so allow seek_speed (60mm/s) * 40ms of detection latency.
-        self.assertAlmostEqual(tip, 505., delta=2.5)
+        # sampled every 5ms, so allow seek_speed (60mm/s) * 10ms
+        self.assertAlmostEqual(tip, 505., delta=0.7)
         self.assertGreaterEqual(bgs['b0'].mover.stats_retargets, 1)
     def test_lookahead_and_chunking(self):
         printer, mgr, path, bgs = two_heads()

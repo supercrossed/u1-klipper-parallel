@@ -26,15 +26,20 @@ install -d "$R/home/lava/klipper/klippy/extras" "$R/home/lava/klipper/scripts" \
     "$R/home/lava/moonraker/moonraker/components" \
     "$R/usr/local/share/klipper-parallel/config" \
     "$R/usr/local/share/klipper-parallel/docs" "$DST/scripts"
-for f in parallel_motion parallel_sensor parallel_lanes parallel_lane \
-         parallel_head parallel_compat background_stepper lane_coprocessor; do
-    install -m 644 "$SRC/klippy/extras/$f.py" "$R/home/lava/klipper/klippy/extras/"
+MODULES=$(cd "$SRC/klippy/extras" && ls parallel_*.py background_stepper.py \
+    lane_coprocessor.py)
+for f in $MODULES; do
+    install -m 644 "$SRC/klippy/extras/$f" "$R/home/lava/klipper/klippy/extras/"
 done
 install -m 755 "$SRC/scripts/parallel_preload.py" "$R/home/lava/klipper/scripts/"
 install -m 644 "$SRC/scripts/parallel_preload.py" \
     "$R/home/lava/moonraker/moonraker/components/parallel_preload.py"
-install -m 644 "$SRC"/config/parallel/*.cfg "$R/usr/local/share/klipper-parallel/config/"
-install -m 644 "$SRC"/docs/Parallel_*.md "$R/usr/local/share/klipper-parallel/docs/" 2>/dev/null || true
+cp -r "$SRC/config/parallel" "$R/usr/local/share/klipper-parallel/config/"
+install -m 644 "$SRC"/docs/Parallel_*.md "$R/usr/local/share/klipper-parallel/docs/"
+# A Windows checkout may have CRLF line ends, the printer needs LF
+find "$R" -type f -exec sed -i 's/\r$//' {} +
+find "$R" -type d -exec chmod 755 {} +
+find "$R/usr" -type f -exec chmod 644 {} +
 GITREV=$(git -C "$SRC" describe --always --dirty 2>/dev/null || echo unknown)
 echo "$GITREV" > "$R/usr/local/share/klipper-parallel/VERSION"
 cat > "$DST/scripts/01-klipper-parallel.sh" <<'SH'
@@ -46,7 +51,8 @@ if [[ -z "${CREATE_FIRMWARE:-}" ]]; then
 fi
 LAVA_UID=1000
 LAVA_GID=1000
-for f in "$ROOTFS_DIR"/home/lava/klipper/klippy/extras/{parallel_motion,parallel_sensor,parallel_lanes,parallel_lane,parallel_head,parallel_compat,background_stepper,lane_coprocessor}.py \
+for f in "$ROOTFS_DIR"/home/lava/klipper/klippy/extras/parallel_*.py \
+         "$ROOTFS_DIR"/home/lava/klipper/klippy/extras/{background_stepper,lane_coprocessor}.py \
          "$ROOTFS_DIR"/home/lava/klipper/scripts/parallel_preload.py \
          "$ROOTFS_DIR"/home/lava/moonraker/moonraker/components/parallel_preload.py; do
   chown "$LAVA_UID:$LAVA_GID" "$f"
@@ -65,7 +71,7 @@ lane/toolhead preparation and the G-Code post-processor to the U1 Klipper.
 
 Build: \`./dev.sh make build PROFILE=extended-$MOD\`
 
-Configure: copy files from /usr/local/share/klipper-parallel/config/ into
-printer_data/config/extended/klipper/ (see the docs folder next to them).
+Configure: copy /usr/local/share/klipper-parallel/config/parallel into
+printer_data/config/extended/klipper/, see the README.md in that folder.
 MD
 echo "Klipper Parallel mod written to $EXT/overlays/mods/$MOD ($GITREV)"

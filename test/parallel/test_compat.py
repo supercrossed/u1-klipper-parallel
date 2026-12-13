@@ -1,0 +1,560 @@
+#!/usr/bin/env python3
+# Tests of the Snapmaker U1, AFC and Happy Hare integration
+#
+#   python3 test/parallel/test_compat.py
+#
+# The fake frameworks follow the real load sequences: what they believe
+# about the filament position plus the moves they make has to match where
+# the (simulated) filament really is.
+#
+# This file may be distributed under the terms of the GNU GPLv3 license.
+import logging, os, sys, unittest
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import sim_harness as sim
+from extras import parallel_lanes as pl
+from extras import parallel_motion as pmod
+from extras import parallel_sensor
+from test_parallel import FAST, HEAD_FAST
+
+REF = 300.          # position of the hub / gate sensor
+TOOLHEAD = 600.
+
+def build_framework(driver, setup, names, lane_opts=None, mgr_opts=None):
+    """Two heads.  names: [(lane, head, tools, state)], every lane leases
+    the stepper object '<driver> <lane>' that setup() has created."""
+    heads = [('extruder', dict(HEAD_FAST)), ('extruder1', dict(HEAD_FAST))]
+    lanes = []
+    for i, (name, head, tools, state) in enumerate(names):
+        o = dict(FAST, driver=driver, staged_distance='450',
+                 load_distance='150', toolhead_offset='20')
+        o['lease_stepper'] = 'drv %s' % (name,)
+        if driver == 'happy_hare':
+            o['hh_gate'] = str(i)
+        o.update(lane_opts or {})
+        lanes.append((name, head, tools, state, o))
+    mo = {'change_gcode':
+          'ACTIVATE_EXTRUDER EXTRUDER={{params.EXTRUDER}}'}
+    mo.update(mgr_opts or {})
+    def full_setup(printer):
+        fm = printer.objects['force_move'] = type('ForceMove', (), {})()
+        fm.steppers = {'drv ' + n[0]: sim.FakeStepper('drv ' + n[0])
+                       for n in names}
+        setup(printer)
+    printer, mgr, path, bgs = sim.build(
+        heads, lanes, mo, staged_pos=450., toolhead_pos=TOOLHEAD,
+        use_sensors=False, setup=full_setup)
+    for lane in mgr.lanes.values():
+        path.lanes[lane.name]['lease'] = lane.motor.lease
+    return printer, mgr, path
+
+######################################################################
+# AFC
+######################################################################
+
+class AfcStatus(object):
+    def __init__(self, value):
+        self.value = value
+
+class FakeHub(object):
+    def __init__(self, printer, virtual=False):
+        self.printer = printer
+        self.lanes = {}
+        self.virtual = virtual
+        self.afc_bowden_length = TOOLHEAD - REF - 20.
+    def is_virtual_pin(self):
+        return self.virtual
+    @property
+    def state(self):
+        path = self.printer.path
+        return any(path.tip(n) + o.framework_moved >= REF
+                   for n, o in self.lanes.items())
+
+class FakeAfcUnit(object):
+    def __init__(self):
+        self.name = 'unit'
+        self.moves = []
+    def load_then_home(self, cur_lane, distance, assist_active, endstop,
+                       gcmd=None):
+        self.moves.append(('load', cur_lane.name, distance))
+        cur_lane.framework_moved += distance
+        return True, distance, None
+    def move_to_hub(self, lane, dist, dir, use_homing=True, speed_mode=None,
+                    assist_active=None, *, gcmd=None):
+        self.moves.append(('hub', lane.name, dist * dir))
+        tip = lane.tip()
+        if use_homing and tip + dist * dir > REF:
+            dist = REF - tip
+        lane.framework_moved += dist * dir
+        return True, dist, None
+
+class FakeAfcLane(object):
+    def __init__(self, printer, name, unit, hub, direct=False):
+        self.printer = printer
+        self.name = name
+        self.unit_obj = unit
+        self.hub_obj = hub
+        self.direct = direct
+        self.dist_hub = TOOLHEAD - 20. if direct else REF
+        self.tool_loaded = False
+        self.loaded_to_hub = False
+        self.prep_state = True
+        self.status = AfcStatus('None')
+        self._synced_to_extruder = None
+        self.framework_moved = 0.
+        self.calls = []
+        hub.lanes[name] = self
+    def tip(self):
+        return self.printer.path.tip(self.name) + self.framework_moved
+    def is_direct_hub(self):
+        return self.direct
+    def do_enable(self, enable):
+        self.calls.append(('enable', enable))
+    def unsync_to_extruder(self, update_current=True, *, gcmd=None):
+        self.calls.append(('unsync',))
+    def set_tool_loaded(self, normal_toolchange=False, *, gcmd):
+        self.tool_loaded = True
+        self.calls.append(('loaded', gcmd))
+    def set_tool_unloaded(self, normal_toolchange=False, *, gcmd):
+        self.tool_loaded = False
+        self.calls.append(('unloaded', gcmd))
+
+class FakeAfc(object):
+    current_loading = next_lane_load = None
+    def __init__(self, homing=True):
+        self.homing_enabled = homing
+        self.saves = 0
+    def save_vars(self):
+        self.saves += 1
+    def load_sequence(self, cur_lane, cur_hub, cur_extruder,
+                      load_to_gears=False, *, gcmd):
+        # AFC.py load_sequence(), reduced to its moves
+        unit = cur_lane.unit_obj
+        if not cur_lane.loaded_to_hub or cur_lane.is_direct_hub():
+            if cur_lane.is_direct_hub():
+                unit.load_then_home(cur_lane, cur_lane.dist_hub, None, None,
+                                    gcmd=gcmd)
+            else:
+                unit.move_to_hub(cur_lane, cur_lane.dist_hub + (
+                    50. if self.homing_enabled else 0.), 1,
+                    self.homing_enabled, gcmd=gcmd)
+        cur_lane.loaded_to_hub = True
+        if not cur_lane.is_direct_hub():
+            assert cur_hub.state, "AFC: hub not reached"
+            unit.load_then_home(cur_lane, cur_hub.afc_bowden_length, None,
+                                None, gcmd=gcmd)
+        cur_lane.set_tool_loaded(gcmd=gcmd)
+        return True
+
+AFC_LANES = [('l0', 'extruder', [0], 'parked'),
+             ('l1', 'extruder', [1], 'parked')]
+
+class AfcTest(unittest.TestCase):
+    def build(self, homing=True, direct=False, virtual=False, lanes=None,
+              lane_opts=None, mgr_opts=None):
+        fw = {}
+        def setup(printer):
+            fw['afc'] = printer.objects['AFC'] = FakeAfc(homing)
+            fw['unit'] = FakeAfcUnit()
+            fw['hub'] = FakeHub(printer, virtual)
+            for name, h, t, s in lanes or AFC_LANES:
+                obj = FakeAfcLane(printer, name, fw['unit'], fw['hub'],
+                                  direct)
+                fw[name] = printer.objects['AFC_stepper ' + name] = obj
+        printer, mgr, path = build_framework('afc', setup,
+                                             lanes or AFC_LANES, lane_opts,
+                                             mgr_opts)
+        return printer, mgr, path, fw
+    def load(self, fw, name):
+        fw['afc'].load_sequence(fw[name], fw['hub'], None, gcmd='G')
+    def check_load(self, stage, **kw):
+        """Final tip position, with and without staging, has to be equal"""
+        printer, mgr, path, fw = self.build(**kw)
+        def main(p):
+            if stage:
+                op = mgr.stage_lane(mgr.lanes['l0'])
+                op.wait()
+                self.assertIsNone(op.error)
+            self.load(fw, 'l0')
+            sim.sleep(p, 3.)
+        sim.run(printer, main)
+        self.assertEqual(mgr.lanes['l0'].state, pl.LANE_LOADED)
+        return fw['l0'].tip(), fw['unit'].moves
+    def test_load_position(self):
+        for kw in ({}, {'homing': False}, {'direct': True}):
+            for dist in ('150', '450', '299'):
+                o = {'lane_opts': {'staged_distance': dist}}
+                plain, m0 = self.check_load(False, **dict(kw, **o))
+                staged, m1 = self.check_load(True, **dict(kw, **o))
+                # Homing / the 10ms reference tracking allow small errors
+                tol = 1. + 1500. * 0.015
+                self.assertAlmostEqual(plain, 580., delta=1.)
+                self.assertGreater(staged, 560.)
+                self.assertLess(staged, 580. + tol, (kw, dist, m1))
+    def test_staged_past_the_hub(self):
+        # Only the travel behind the hub is deducted, no second hub move
+        tip, moves = self.check_load(True, lane_opts={'speed': '100',
+                                                      'accel': '1000'})
+        self.assertEqual([m[0] for m in moves], ['load'])
+        self.assertAlmostEqual(moves[0][2], 280. - 150., delta=2.)
+        self.assertAlmostEqual(tip, 580., delta=2.)
+    def test_staged_before_the_hub(self):
+        # AFC homes to the hub itself, the bowden length stays untouched
+        tip, moves = self.check_load(True,
+                                     lane_opts={'staged_distance': '250'})
+        self.assertEqual([m[0] for m in moves], ['hub', 'load'])
+        self.assertEqual(moves[1][2], 280.)
+        self.assertAlmostEqual(tip, 580., delta=1.)
+    def test_load_while_staging(self):
+        # T command during a background move of the same lane
+        printer, mgr, path, fw = self.build(
+            lane_opts={'speed': '100', 'accel': '1000'})
+        def main(p):
+            op = mgr.stage_lane(mgr.lanes['l0'])
+            sim.sleep(p, 2.)
+            self.assertFalse(op.done)
+            self.load(fw, 'l0')
+            self.assertTrue(op.done)
+        sim.run(printer, main)
+        self.assertAlmostEqual(fw['l0'].tip(), 580., delta=2.)
+    def test_busy_lane_is_protected(self):
+        # AFC disables and unsyncs all lanes on every extruder change
+        printer, mgr, path, fw = self.build(
+            lane_opts={'speed': '100', 'accel': '1000'})
+        def main(p):
+            op = mgr.stage_lane(mgr.lanes['l0'])
+            sim.sleep(p, 1.)
+            for name in ('l0', 'l1'):
+                fw[name].do_enable(False)
+                fw[name].unsync_to_extruder(gcmd='G')
+            op.wait()
+            fw['l0'].do_enable(False)
+        sim.run(printer, main)
+        self.assertEqual(fw['l0'].calls, [('enable', False)])
+        self.assertEqual(fw['l1'].calls, [('enable', False), ('unsync',)])
+    def test_stage_only(self):
+        printer, mgr, path, fw = self.build()
+        def main(p):
+            with self.assertRaisesRegex(sim.CommandError, 'stage_only'):
+                mgr.change_tool(0)
+        sim.run(printer, main)
+    def test_lane_in_use_by_afc(self):
+        printer, mgr, path, fw = self.build()
+        errors = []
+        def main(p):
+            for attr, value in (('tool_loaded', True),
+                                ('status', AfcStatus('Tool Loading'))):
+                old = getattr(fw['l0'], attr)
+                setattr(fw['l0'], attr, value)
+                op = mgr.stage_lane(mgr.lanes['l0'])
+                op.wait()
+                errors.append(op.error)
+                setattr(fw['l0'], attr, old)
+                sim.sleep(p, 2.5)
+            fw['afc'].current_loading = 'l0'
+            op = mgr.stage_lane(mgr.lanes['l0'])
+            op.wait()
+            errors.append(op.error)
+        sim.run(printer, main)
+        for e in errors[1:]:
+            self.assertIn('in use by afc', e)
+        self.assertEqual(path.tip('l0'), 0.)
+    def test_mirror(self):
+        printer, mgr, path, fw = self.build()
+        lane = mgr.lanes['l1']
+        states = []
+        def main(p):
+            for obj, attr, value in ((fw['l1'], 'tool_loaded', True),
+                                     (fw['l1'], 'tool_loaded', False),
+                                     (fw['l1'], 'prep_state', False),
+                                     (fw['l1'], 'prep_state', True)):
+                setattr(obj, attr, value)
+                sim.sleep(p, 2.5)
+                states.append(lane.state)
+        sim.run(printer, main)
+        self.assertEqual(states, ['loaded', 'parked', 'empty', 'parked'])
+    def test_mode_b_bookkeeping(self):
+        # Klipper Parallel loads the parked head: AFC has to know
+        lanes = [('l0', 'extruder', [0], 'parked'),
+                 ('l1', 'extruder1', [1], 'parked'),
+                 ('l2', 'extruder1', [2], 'parked')]
+        printer, mgr, path, fw = self.build(
+            lanes=lanes, lane_opts={'stage_only': '0'})
+        def main(p):
+            fw['l0'].tool_loaded = True
+            sim.sleep(p, 2.5)
+            for t in (1, 2):
+                op = mgr.prepare(t)
+                op.wait()
+                self.assertIsNone(op.error)
+                sim.sleep(p, 3.)
+        sim.run(printer, main)
+        self.assertTrue(fw['l0'].tool_loaded)       # printing lane untouched
+        self.assertEqual(fw['l0'].calls, [])
+        self.assertEqual([c[0] for c in fw['l1'].calls],
+                         ['loaded', 'unloaded'])
+        self.assertTrue(fw['l2'].tool_loaded)
+        self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'l2')
+        self.assertGreater(fw['afc'].saves, 0)
+
+######################################################################
+# Happy Hare
+######################################################################
+
+class HHParams(object):
+    def __init__(self, endstop):
+        self.gate_homing_endstop = endstop
+        self.gate_parking_distance = 23.
+
+class HHUnit(object):
+    def __init__(self, p):
+        self.p = p
+
+class HHSensorManager(object):
+    def __init__(self, printer, shared):
+        self.printer = printer
+        self.shared = shared
+        self.all_sensors_map = {}
+        if shared:
+            sm = self
+            class Helper(object):
+                @property
+                def filament_present(self):
+                    return any(sm.over(g) for g in range(2))
+            s = type('S', (), {})()
+            s.runout_helper = Helper()
+            self.all_sensors_map['unit0_mmu_shared_exit'] = s
+    def over(self, gate):
+        return self.printer.hh.tip(gate) >= REF
+    def check_gate_sensor(self, name, gate):
+        return None if self.shared else self.over(gate)
+    def get_qualified_endstop_name(self, name, unit=None):
+        return 'unit0_' + name
+
+class FakeHH(object):
+    """Happy Hare v4 load sequence reduced to its moves"""
+    def __init__(self, printer, endstop, shared):
+        self.printer = printer
+        printer.hh = self
+        self.p = HHParams(endstop)
+        self.sensor_manager = HHSensorManager(printer, shared)
+        self.gate_maps = self
+        self.gate_status = [1, 1]
+        self.gate_selected = -1
+        self.filament_pos = 0
+        self.action = 0
+        self.moved = [0., 0.]
+        self.homed = []
+    def tip(self, gate):
+        return self.printer.path.tip('g%d' % gate) + self.moved[gate]
+    def mmu_unit(self, gate=None):
+        return HHUnit(self.p)
+    def set_gate_status(self, gate, status):
+        self.gate_status[gate] = status
+    def _gate_profile(self, allow_retry=True):
+        return self.p
+    def _set_gate_homed_state(self, profile):
+        self.filament_pos = 1
+    def _load_gate(self, allow_retry=True, extra_homing=0.0,
+                   mark_empty_on_failure=True):
+        gate = self.gate_selected
+        self.homed.append(gate)
+        if self.p.gate_homing_endstop == 'encoder':
+            # Fixed move, the encoder counts what passes it.  It is
+            # gate_parking_distance in front of the parked filament.
+            start = self.tip(gate)
+            self.moved[gate] += 43.
+            self.filament_pos = 2
+            return self.tip(gate) - max(start, self.p.gate_parking_distance)
+        if not self.sensor_manager.over(gate):
+            self.moved[gate] += REF - self.tip(gate)
+        self.filament_pos = 1
+        return 0.
+    def load(self, gate, bowden):
+        self.gate_selected = gate
+        overshoot = self._load_gate()
+        self.moved[gate] += bowden - overshoot
+        self.filament_pos = 10
+
+HH_LANES = [('g0', 'extruder', [0], 'parked'),
+            ('g1', 'extruder', [1], 'parked')]
+
+class HappyHareTest(unittest.TestCase):
+    SLOW = {'speed': '100', 'accel': '1000'}
+    def build(self, endstop='mmu_exit', shared=False, lane_opts=None):
+        fw = {}
+        def setup(printer):
+            fw['mmu'] = printer.objects['mmu'] = FakeHH(printer, endstop,
+                                                        shared)
+        printer, mgr, path = build_framework('happy_hare', setup, HH_LANES,
+                                             lane_opts or self.SLOW)
+        return printer, mgr, path, fw['mmu']
+    def load(self, dist, **kw):
+        printer, mgr, path, mmu = self.build(
+            lane_opts=dict(self.SLOW, staged_distance=str(dist)), **kw)
+        def main(p):
+            if dist:
+                op = mgr.stage_lane(mgr.lanes['g0'])
+                op.wait()
+                self.assertIsNone(op.error)
+            mmu.load(0, 280.)
+            sim.sleep(p, 2.5)
+        sim.run(printer, main)
+        self.assertEqual(mgr.lanes['g0'].state, pl.LANE_LOADED)
+        return mmu
+    def test_gate_sensor(self):
+        for shared, name in ((False, 'mmu_exit'), (True,
+                                                   'mmu_shared_exit')):
+            for dist, homed in ((0, [0]), (250, [0]), (450, [])):
+                mmu = self.load(dist, shared=shared, endstop=name)
+                self.assertAlmostEqual(mmu.tip(0), 580., delta=2.)
+                self.assertEqual(mmu.homed, homed)
+    def test_encoder(self):
+        plain = self.load(0, endstop='encoder')
+        for dist in (100, 250):
+            mmu = self.load(dist, endstop='encoder')
+            self.assertAlmostEqual(mmu.tip(0), plain.tip(0), delta=2.)
+    def test_shared_sensor_in_use(self):
+        # Gate 1 is loaded: the shared sensor says nothing about gate 0
+        printer, mgr, path, mmu = self.build('mmu_shared_exit', True)
+        mmu.moved[1] = 600.
+        def main(p):
+            op = mgr.stage_lane(mgr.lanes['g0'])
+            op.wait()
+            self.assertIsNone(op.error)
+            self.assertIsNone(mgr.lanes['g0'].ref_travel)
+        sim.run(printer, main)
+    def test_not_while_busy(self):
+        printer, mgr, path, mmu = self.build()
+        def main(p):
+            res = []
+            mmu.action = 4
+            op = mgr.stage_lane(mgr.lanes['g0'])
+            op.wait()
+            res.append(op.error)
+            mmu.action = 0
+            mmu.gate_selected = 0
+            op = mgr.stage_lane(mgr.lanes['g0'])
+            op.wait()
+            res.append(op.error)
+            return res
+        for e in sim.run(printer, main):
+            self.assertIn('in use by happy_hare', e)
+    def test_mirror(self):
+        printer, mgr, path, mmu = self.build()
+        lane = mgr.lanes['g1']
+        states = []
+        def main(p):
+            mmu.gate_selected, mmu.filament_pos = 1, 10
+            sim.sleep(p, 2.5)
+            states.append(lane.state)
+            mmu.filament_pos = 0
+            sim.sleep(p, 2.5)
+            states.append(lane.state)
+            mmu.gate_status = [1, 0]
+            sim.sleep(p, 2.5)
+            states.append(lane.state)
+            mmu.gate_status = [1, 2]
+            sim.sleep(p, 2.5)
+            states.append(lane.state)
+        sim.run(printer, main)
+        self.assertEqual(states, ['loaded', 'parked', 'empty', 'parked'])
+    def test_unknown_version(self):
+        # Missing bookkeeping methods: Happy Hare homes the normal way
+        printer, mgr, path, mmu = self.build()
+        mmu.gate_maps = None
+        def main(p):
+            op = mgr.stage_lane(mgr.lanes['g0'])
+            op.wait()
+            mmu.gate_selected = 0
+            return mmu._load_gate()
+        logging.disable(logging.CRITICAL)
+        try:
+            self.assertEqual(sim.run(printer, main), 0.)
+        finally:
+            logging.disable(logging.NOTSET)
+        self.assertEqual(mmu.homed, [0])
+
+######################################################################
+# Snapmaker U1
+######################################################################
+
+class U1Test(unittest.TestCase):
+    class Runout(object):
+        def __init__(self):
+            self.sensor_enabled = True
+    class Motion(object):
+        def __init__(self, printer, head):
+            self.printer = printer
+            self.head = head
+            self.runout_helper = U1Test.Runout()
+        @property
+        def runout_buttun_state(self):
+            path = self.printer.path
+            return any(path.tip(n) >= TOOLHEAD
+                       for n, l in path.lanes.items()
+                       if l['head'] == self.head)
+    class TaskConfig(object):
+        def __init__(self):
+            self.print_task_config = {
+                'extruder_map_table': [0, 1, 2, 3] + [0] * 28,
+                'extruders_used': [True, False, False, False],
+                'reprint_info': {'extruder_map_table': [0] * 32}}
+    def build(self, **mgr_opts):
+        def setup(printer):
+            printer.objects['print_task_config'] = self.TaskConfig()
+            for i, h in enumerate(('extruder', 'extruder1')):
+                name = 'filament_motion_sensor e%d_filament' % i
+                printer.objects[name] = self.Motion(printer, h)
+        heads = [('extruder', dict(HEAD_FAST, index='0')),
+                 ('extruder1', dict(HEAD_FAST, index='1'))]
+        o = dict(FAST, staged_distance='450', load_distance='150',
+                 toolhead_offset='20')
+        lanes = [('a0', 'extruder', [0], 'loaded', o),
+                 ('a1', 'extruder1', [1], 'loaded', o),
+                 ('b0', 'extruder', [4], 'parked', o),
+                 ('b1', 'extruder1', [5], 'parked', o)]
+        mo = {'change_gcode':
+              'ACTIVATE_EXTRUDER EXTRUDER={{params.EXTRUDER}}',
+              'state_file': 'none'}
+        mo.update(mgr_opts)
+        return sim.build(heads, lanes, mo, staged_pos=450.,
+                         toolhead_pos=TOOLHEAD, use_sensors=False,
+                         setup=setup)
+    def test_automatic_sensors(self):
+        printer, mgr, path, bgs = self.build()
+        head = mgr.heads['extruder1']
+        helper = printer.objects[
+            'filament_motion_sensor e1_filament'].runout_helper
+        def main(p):
+            op = mgr.prepare(5)
+            sim.sleep(p, 0.2)
+            muted = not helper.sensor_enabled
+            op.wait()
+            self.assertIsNone(op.error)
+            return muted
+        self.assertTrue(sim.run(printer, main))
+        self.assertTrue(helper.sensor_enabled)
+        self.assertEqual(head.loaded_lane.name, 'b1')
+        # Found by the sensor, not by the nominal distance
+        self.assertAlmostEqual(path.tip('b1'), 635., delta=1.)
+    def test_tool_map(self):
+        printer, mgr, path, bgs = self.build()
+        cfg = printer.objects['print_task_config'].print_task_config
+        before = cfg['extruder_map_table']
+        def main(p):
+            mgr.set_sequence([0, 5, 4])
+        sim.run(printer, main)
+        self.assertEqual(cfg['extruder_map_table'][:6], [0, 1, 2, 3, 0, 1])
+        self.assertEqual(cfg['extruders_used'], [True, True, False, False])
+        self.assertEqual(cfg['reprint_info']['extruder_map_table'][5], 1)
+        self.assertEqual(before[5], 0)      # old list not modified
+    def test_tool_map_off(self):
+        printer, mgr, path, bgs = self.build(sync_u1_tool_map='0')
+        cfg = printer.objects['print_task_config'].print_task_config
+        sim.run(printer, lambda p: mgr.set_sequence([0, 5]))
+        self.assertEqual(cfg['extruder_map_table'][5], 0)
+
+if __name__ == '__main__':
+    logging.basicConfig(level=logging.ERROR)
+    unittest.main(verbosity=2)

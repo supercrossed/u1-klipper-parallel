@@ -149,12 +149,11 @@ class VirtualAxes(object):
             return  # only virtual axes were set - never reset XYZE
         self.orig_g92(gcmd)
 
-_virtual_axes = {}
-
 def get_virtual_axes(printer):
-    va = _virtual_axes.get(id(printer))
+    # Stored on the printer object: a RESTART creates a new one
+    va = getattr(printer, '_parallel_virtual_axes', None)
     if va is None:
-        va = _virtual_axes[id(printer)] = VirtualAxes(printer)
+        va = printer._parallel_virtual_axes = VirtualAxes(printer)
     return va
 
 ######################################################################
@@ -239,17 +238,8 @@ class BackgroundStepper(object):
                             trigger_offset=offset, label=label)
         return self._submit(req, at_lookahead, delay)
     def _submit(self, req, at_lookahead, delay):
-        if delay:
-            req.not_before = self.pm.backend.safe_start_time() + delay
-        if at_lookahead:
-            req.wait_lookahead = True
-            self.mover.submit(req)
-            def cb(print_time, req=req):
-                self.mover.release_lookahead(req, print_time + delay)
-            lookahead_schedule(self.printer, cb)
-        else:
-            self.mover.submit(req)
-        return req
+        return parallel_motion.submit_request(self.pm, self.mover, req,
+                                              at_lookahead, delay)
     def stop(self):
         self.mover.stop()
     def wait(self, timeout=None):

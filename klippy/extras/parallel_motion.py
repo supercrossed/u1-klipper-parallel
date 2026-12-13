@@ -50,6 +50,7 @@ CHUNK_TIME_TH = 0.750    # commit horizon past step gen time (older toolhead)
 START_MARGIN = 0.050     # margin past the last generated step time
 MIN_START_DELAY = 0.150  # minimum lead time from "now" for a fresh start
 HISTORY_TIME = 30.       # how long to remember committed pieces
+MOTOR_OFF_TIMEOUT = 120.    # M84 waits this long for background motion
 DONE_CHECK_TIME = 0.050  # completion polling interval
 EPS_T = 0.000000001
 EPS_D = 0.000001
@@ -581,6 +582,15 @@ class BackgroundMotion(object):
             need = step_gen_time + kfd + self.backend.chunk_time
             if self.end_time < need and self._commit_until(need):
                 self.backend.note_activity(self.end_time)
+        elif not self.can_pause and self.active is not None:
+            # Batch mode: timers do not follow the print time, start the
+            # next queued request from here
+            if self.queue:
+                req = self.queue[0]
+                req.not_before = max(
+                    req.not_before, step_gen_time + START_MARGIN
+                    + self.backend.kin_flush_delay())
+            self._done_check(self.reactor.monotonic())
     def generate_steps(self, step_gen_time):
         # Older toolhead generation: generate steps for attached steppers
         for s in self.steppers:
@@ -724,6 +734,11 @@ class BackgroundMotion(object):
 # Stepper lease (temporarily drive an existing stepper)
 ######################################################################
 
+# MCU_stepper methods that move a stepper to another queue or coordinate
+# system.  They must not run while the stepper is leased.
+GUARDED_METHODS = ('set_stepper_kinematics', 'set_trapq', 'set_position',
+                   'set_rotation_distance', 'set_dir_inverted')
+
 class StepperLease(object):
     """Borrow an existing stepper (parked extruder, AFC/HH lane stepper).
 
@@ -732,6 +747,13 @@ class StepperLease(object):
     owner's motion queue.  On release the owner's kinematic, trapq and
     coordinate system are restored; the physical motor position (MCU step
     count) is kept, exactly like force_move/multiACE do.
+
+    The owner does not know about the lease.  If it starts using the
+    stepper (AFC loads a lane that is being staged, an extruder is synced to
+    another motion queue, ...) its first call to one of GUARDED_METHODS
+    waits until the background operation is finished.  AFC, Happy Hare and
+    Klipper's own extruder code all swap the trapq/kinematics *before* they
+    ask the toolhead for a print time, so waiting there is safe.
     """
     def __init__(self, pm, stepper, name=None):
         self.pm = pm
@@ -745,17 +767,69 @@ class StepperLease(object):
         self.saved_tq = None
         self.saved_pos = 0.
         self.total_moved = 0.
+        self.owner_waits = 0
+        self.guard_timeout = 300.
+        # Callables that return True while a multi step background
+        # operation still needs the stepper (even between two leases)
+        self.holders = []
+        self._orig = {}
+        self._install_guard()
+    # Owner guard
+    def _install_guard(self):
+        st = self.stepper
+        for name in GUARDED_METHODS:
+            orig = getattr(st, name, None)
+            if orig is None:
+                continue
+            self._orig[name] = orig
+            setattr(st, name, self._make_guard(name, orig))
+    def _make_guard(self, name, orig):
+        def guarded(*args, **kwargs):
+            if self.is_held():
+                self._wait_for_owner(name)
+            return orig(*args, **kwargs)
+        return guarded
+    def _call(self, name, *args):
+        return self._orig[name](*args)
+    def is_held(self):
+        if self.active:
+            return True
+        for cb in self.holders:
+            if cb():
+                return True
+        return False
+    def _wait_for_owner(self, name):
+        if not self.mover.can_pause or self.printer.is_shutdown():
+            return
+        self.owner_waits += 1
+        logging.info("parallel_motion: %s waits for background motion of %s",
+                     name, self.name)
+        reactor = self.pm.reactor
+        eventtime = reactor.monotonic()
+        end = eventtime + self.guard_timeout
+        while self.is_held():
+            if self.printer.is_shutdown():
+                return
+            if eventtime > end:
+                raise self.printer.command_error(
+                    "%s: timeout waiting for background motion to finish"
+                    % (self.name,))
+            eventtime = reactor.pause(eventtime + DONE_CHECK_TIME)
     def acquire(self):
         if self.active:
             return self.mover
         st = self.stepper
+        owner = self.pm.manual_owner.get(id(st))
+        if owner is not None:
+            # MANUAL_STEPPER ... BG=1 is moving this motor right now
+            owner.wait_release()
         self.saved_pos = st.get_commanded_position()
-        self.saved_sk = st.set_stepper_kinematics(self.sk)
-        self.saved_tq = st.set_trapq(self.mover.trapq)
+        self.saved_sk = self._call('set_stepper_kinematics', self.sk)
+        self.saved_tq = self._call('set_trapq', self.mover.trapq)
         self.mover.end_pos = 0.
         self.mover.end_v = 0.
         self.mover.history.clear()
-        st.set_position((0., 0., 0.))
+        self._call('set_position', (0., 0., 0.))
         self.mover.steppers = [st]
         self.active = True
         self.pm.note_lease(self, True)
@@ -769,14 +843,16 @@ class StepperLease(object):
             if not self.mover.wait_idle(timeout=30., steps_generated=True):
                 raise self.printer.command_error(
                     "%s: timeout waiting for background motion" % self.name)
+            if not self.active:
+                return True     # released by someone else while we waited
         elif not self.mover.all_steps_generated():
             return False
         st = self.stepper
         moved = st.get_commanded_position()
         self.total_moved += moved
-        st.set_trapq(self.saved_tq)
-        st.set_stepper_kinematics(self.saved_sk)
-        st.set_position((self.saved_pos, 0., 0.))
+        self._call('set_trapq', self.saved_tq)
+        self._call('set_stepper_kinematics', self.saved_sk)
+        self._call('set_position', (self.saved_pos, 0., 0.))
         self.mover.steppers = []
         self.active = False
         self.pm.note_lease(self, False)
@@ -797,6 +873,19 @@ def lookahead_schedule(printer, callback):
     # Lookahead empty - everything is already in the trapq
     callback(toolhead.print_time)
 
+def submit_request(pm, mover, req, at_lookahead=False, delay=0.):
+    """Queue a request now or at the current point of the G-Code stream."""
+    if delay:
+        req.not_before = pm.backend.safe_start_time() + delay
+    if not at_lookahead:
+        return mover.submit(req)
+    req.wait_lookahead = True
+    mover.submit(req)
+    def cb(print_time):
+        mover.release_lookahead(req, print_time + delay)
+    lookahead_schedule(pm.printer, cb)
+    return req
+
 ######################################################################
 # Global object
 ######################################################################
@@ -809,6 +898,8 @@ class PrinterParallelMotion(object):
         self.movers = []
         self.leases = {}
         self.lease_by_stepper = {}
+        self.manual_steppers = {}   # name -> ManualStepperBG
+        self.manual_owner = {}      # id(stepper) -> active ManualStepperBG
         self.backend.register_hook(self._step_gen_hook)
         self.printer.register_event_handler("klippy:shutdown",
                                             self._handle_shutdown)
@@ -848,9 +939,17 @@ class PrinterParallelMotion(object):
         lease = self.leases.get(stepper_name)
         if lease is None:
             stepper = self.lookup_stepper(stepper_name)
-            lease = StepperLease(self, stepper, stepper_name)
+            lease = self.lease_for_stepper(stepper, stepper_name)
             self.leases[stepper_name] = lease
         return lease
+    def find_lease(self, stepper):
+        for lease in self.leases.values():
+            if lease.stepper is stepper:
+                return lease
+        return None
+    def lease_for_stepper(self, stepper, name):
+        # One lease per physical stepper, whatever name it was asked by
+        return self.find_lease(stepper) or StepperLease(self, stepper, name)
     def note_lease(self, lease, active):
         if active:
             self.lease_by_stepper[id(lease.stepper)] = lease
@@ -866,6 +965,9 @@ class PrinterParallelMotion(object):
         toolhead = self.printer.lookup_object('toolhead')
         if self._orig_set_extruder is not None:
             return
+        from . import parallel_manual
+        parallel_manual.setup(self)
+        self._guard_motor_off()
         orig = toolhead.set_extruder
         self._orig_set_extruder = orig
         pm = self
@@ -873,17 +975,42 @@ class PrinterParallelMotion(object):
             pm._before_activate(extruder)
             return orig(extruder, extrude_pos, *args, **kwargs)
         toolhead.set_extruder = set_extruder
+    def _guard_motor_off(self):
+        # M84 (also part of PRINT_START / PRINT_END macros, idle_timeout)
+        # would switch off a motor in the middle of a background move
+        se = self.printer.lookup_object('stepper_enable', None)
+        orig = getattr(se, 'motor_off', None)
+        if orig is None:
+            return
+        def motor_off(*args, **kwargs):
+            self.wait_idle(MOTOR_OFF_TIMEOUT)
+            return orig(*args, **kwargs)
+        se.motor_off = motor_off
+    def wait_idle(self, timeout):
+        """Wait until no background motion is running."""
+        if self.backend.mcu.is_fileoutput():
+            return True
+        eventtime = self.reactor.monotonic()
+        end = eventtime + timeout
+        while any([m.is_moving(eventtime) for m in self.movers]):
+            if self.printer.is_shutdown() or eventtime > end:
+                return False
+            eventtime = self.reactor.pause(eventtime + DONE_CHECK_TIME)
+        return True
     def _before_activate(self, extruder):
         es = getattr(extruder, 'extruder_stepper', None)
         st = getattr(es, 'stepper', None)
         if st is None:
             return
+        # The lane manager finishes (or cancels) a background operation on
+        # this head first.  Sent even when nothing is leased right now: an
+        # operation can be between two moves.
+        self.printer.send_event("parallel_motion:pre_activate", extruder)
         lease = self.find_active_lease(st)
         if lease is None:
             return
         logging.info("parallel_motion: releasing %s before activation",
                      lease.name)
-        self.printer.send_event("parallel_motion:pre_activate", extruder)
         # Let a running background move finish (it is short - a retract or
         # grip), then hand the stepper back before the toolhead uses it
         lease.release(wait=True, stop=False)
@@ -909,6 +1036,9 @@ class PrinterParallelMotion(object):
         speed = gcmd.get_float('SPEED', 5., above=0.)
         accel = gcmd.get_float('ACCEL', 500., above=0.)
         lease = self.get_lease(name)
+        if any([cb() for cb in lease.holders]):
+            raise gcmd.error("%s is in use by a background lane operation"
+                             % (name,))
         mover = lease.acquire()
         req = MotionRequest('move', target=dist, relative=True, speed=speed,
                             accel=accel, label='bg_extruder')

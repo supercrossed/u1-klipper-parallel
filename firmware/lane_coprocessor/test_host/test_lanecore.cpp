@@ -80,6 +80,14 @@ int main() {
     lanecore_handle_line("MOVE 6 0 -200 100 3000", now);
     run(5.);
     CHECK(fabs(lanecore_position_mm(0) - (p0 - 200.)) < 0.01, "reverse pos %.3f", lanecore_position_mm(0));
+    // Negative offset: stop before the sensor
+    lanecore_handle_line("SEEK 7 0 500 120 10 40 0 1 -30 3000", now);
+    run(15.);
+    CHECK(last_done().find("DONE 7 triggered") == 0, "negative offset: %s", last_done().c_str());
+    CHECK(fabs(lanecore_position_mm(0) - 270.) < 0.5, "stopped before the sensor %.3f", lanecore_position_mm(0));
+    CHECK(labs(steps[0] - lround(lanecore_position_mm(0) * 141.6)) <= 1, "negative offset steps match");
+    lanecore_handle_line("MOVE 8 0 -170 100 3000", now);
+    run(5.);
     int evs = 0;
     for (auto &l : lines) if (!l.compare(0, 2, "EV")) evs++;
     CHECK(evs >= 2, "sensor events %d", evs);

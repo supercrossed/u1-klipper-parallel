@@ -36,12 +36,14 @@
 # triggers and the firmware re-plans from that moment.
 
 import logging, os, json, socket, errno
+import gcode
 from . import parallel_sensor
 
 PROTO_VERSION = 1
 POLL_TIME = 0.050
 
-class CoproError(Exception):
+# A command error: an unplugged board must not shut down the printer
+class CoproError(gcode.CommandError):
     pass
 
 ######################################################################
@@ -49,9 +51,10 @@ class CoproError(Exception):
 ######################################################################
 
 class CoproRequest(object):
-    def __init__(self, rid, kind):
+    def __init__(self, rid, kind, channel=None):
         self.rid = rid
         self.kind = kind
+        self.channel = channel
         self.done = False
         self.result = None
         self.end_pos = None
@@ -304,11 +307,16 @@ class LaneCoprocessor(object):
                 self.version = parts[2] if len(parts) > 2 else '?'
                 self.channels = int(parts[3]) if len(parts) > 3 else 0
                 logging.info("lane_coprocessor %s: %s", self.name, line)
+                # EV lines only report changes: ask for the current states
+                for ch in range(self.channels):
+                    self.transport.send("STATUS %d" % (ch,))
             elif cmd == 'DONE':
                 rid = int(parts[1])
                 req = self.requests.pop(rid, None)
                 pos = float(parts[3]) if len(parts) > 3 else None
                 if req is not None:
+                    if pos is not None and req.channel is not None:
+                        self.positions[req.channel] = pos
                     req.finish(parts[2], pos)
             elif cmd == 'ERR':
                 rid = int(parts[1])
@@ -325,7 +333,7 @@ class LaneCoprocessor(object):
                 self.busy[ch] = parts[2] == '1'
                 self.positions[ch] = float(parts[3])
                 bits = int(parts[4]) if len(parts) > 4 else 0
-                for i in range(8):
+                for i in range(16):
                     if i in self.sensors:
                         self.sensors[i]._set_state(eventtime,
                                                    bool(bits & (1 << i)))
@@ -336,20 +344,23 @@ class LaneCoprocessor(object):
         except (ValueError, IndexError):
             logging.warning("lane_coprocessor %s: bad line '%s'",
                             self.name, line)
-    def _new_request(self, kind):
+        except CoproError as e:
+            # The connection broke while answering
+            logging.warning("lane_coprocessor: %s", e)
+    def _new_request(self, kind, channel):
         rid = self.next_rid
         self.next_rid = (self.next_rid % 1000000) + 1
-        req = CoproRequest(rid, kind)
+        req = CoproRequest(rid, kind, channel)
         self.requests[rid] = req
         return req
     def serial_move(self, ch, dist, speed, accel):
-        req = self._new_request('move')
+        req = self._new_request('move', ch)
         self.transport.send("MOVE %d %d %.4f %.3f %.1f"
                             % (req.rid, ch, dist, speed, accel))
         return req
     def serial_seek(self, ch, dist, speed, seek_speed, window, sensor,
                     trigger, offset, accel):
-        req = self._new_request('seek')
+        req = self._new_request('seek', ch)
         idx = -1
         if isinstance(sensor, CoproSensor) and sensor.copro is self:
             idx = sensor.index
@@ -411,7 +422,11 @@ class SerialLaneMotor(object):
             trigger, offset, accel)
         return self.last_req
     def stop(self):
-        self.copro.serial_stop(self.channel)
+        try:
+            self.copro.serial_stop(self.channel)
+        except CoproError as e:
+            # Nothing to stop without a connection
+            logging.warning("lane_coprocessor: %s", e)
     def is_busy(self):
         return self.last_req is not None and not self.last_req.done
     def can_sync(self):
@@ -489,8 +504,11 @@ class RemoteLaneMotor(object):
             % (self.remote, distance, sname, 1 if trigger else 0, offset,
                speed, seek_speed, window, accel), 'seek')
     def stop(self):
-        self.copro.transport.script("BG_STEPPER STEPPER=%s STOP=1"
-                                    % (self.remote,))
+        try:
+            self.copro.transport.script("BG_STEPPER STEPPER=%s STOP=1"
+                                        % (self.remote,))
+        except CoproError as e:
+            logging.warning("lane_coprocessor: %s", e)
     def is_busy(self):
         return self.last_req is not None and not self.last_req.done
     def can_sync(self):

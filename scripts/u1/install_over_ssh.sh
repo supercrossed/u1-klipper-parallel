@@ -11,17 +11,25 @@
 # files and /oem/.debug again - use the firmware image for permanent installs.
 set -euo pipefail
 IP=${1:?usage: $0 <printer ip> [user]}
-USER=${2:-root}
+LOGIN=${2:-root}
 SRC=$(cd "$(dirname "$0")/../.." && pwd)
-FILES=""
-for f in parallel_motion parallel_sensor parallel_lanes parallel_lane \
-         parallel_head parallel_compat background_stepper lane_coprocessor; do
-    FILES="$FILES $SRC/klippy/extras/$f.py"
-done
-ssh "$USER@$IP" 'touch /oem/.debug; mkdir -p /home/lava/printer_data/config/extended/klipper/parallel-examples'
-scp $FILES "$USER@$IP:/home/lava/klipper/klippy/extras/"
-scp "$SRC/scripts/parallel_preload.py" "$USER@$IP:/home/lava/klipper/scripts/"
-scp "$SRC/scripts/parallel_preload.py" "$USER@$IP:/home/lava/moonraker/moonraker/components/parallel_preload.py"
-scp "$SRC"/config/parallel/*.cfg "$USER@$IP:/home/lava/printer_data/config/extended/klipper/parallel-examples/"
-ssh "$USER@$IP" 'chown -R 1000:1000 /home/lava/klipper/klippy/extras /home/lava/klipper/scripts/parallel_preload.py /home/lava/moonraker/moonraker/components/parallel_preload.py /home/lava/printer_data/config/extended/klipper/parallel-examples; find /home/lava/klipper/klippy/extras -name "*.pyc" -delete; /etc/init.d/S60klipper restart || true'
-echo "Installed. Example configs are in extended/klipper/parallel-examples/ (not included automatically - copy what you need one level up)."
+SHARE=/usr/local/share/klipper-parallel
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+mkdir -p "$TMP/extras" "$TMP/config" "$TMP/docs"
+cp "$SRC"/klippy/extras/parallel_*.py "$SRC/klippy/extras/background_stepper.py" \
+    "$SRC/klippy/extras/lane_coprocessor.py" "$TMP/extras/"
+cp "$SRC/scripts/parallel_preload.py" "$TMP/"
+cp -r "$SRC/config/parallel" "$TMP/config/"
+cp "$SRC"/docs/Parallel_*.md "$TMP/docs/"
+# A Windows checkout may have CRLF line ends, the printer needs LF
+find "$TMP" -type f -exec sed -i 's/\r$//' {} +
+
+ssh "$LOGIN@$IP" "touch /oem/.debug; mkdir -p $SHARE"
+scp -r "$TMP"/extras/*.py "$LOGIN@$IP:/home/lava/klipper/klippy/extras/"
+scp "$TMP/parallel_preload.py" "$LOGIN@$IP:/home/lava/klipper/scripts/"
+scp "$TMP/parallel_preload.py" "$LOGIN@$IP:/home/lava/moonraker/moonraker/components/parallel_preload.py"
+scp -r "$TMP/config" "$TMP/docs" "$LOGIN@$IP:$SHARE/"
+ssh "$LOGIN@$IP" "chown -R 1000:1000 /home/lava/klipper/klippy/extras /home/lava/klipper/scripts/parallel_preload.py /home/lava/moonraker/moonraker/components/parallel_preload.py; chmod 755 /home/lava/klipper/scripts/parallel_preload.py; find /home/lava/klipper/klippy/extras -name '*.pyc' -delete; /etc/init.d/S60klipper restart || true"
+echo "Installed. Your own configuration was not touched."
+echo "Next: copy $SHARE/config/parallel into extended/klipper/, see its README.md."

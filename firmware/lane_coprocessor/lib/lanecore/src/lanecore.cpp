@@ -281,7 +281,7 @@ lanecore_handle_line(const char *line, uint32_t now_us)
         start(c, ch, M_SEEK, rid, dist, speed, accel);
         c->sensor = sensor;
         c->trigger = trig;
-        c->offset = fabs(offset);
+        c->offset = offset;        // negative: stop before the sensor
         c->seek_speed = clampd(sspeed, 0.1, c->cfg.max_velocity);
         double w = fabs(window) < fabs(dist) ? fabs(window) : fabs(dist);
         c->seek_switch = c->target - c->dir_sign * w;
