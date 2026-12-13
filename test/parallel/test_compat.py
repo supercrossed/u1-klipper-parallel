@@ -23,7 +23,8 @@ TOOLHEAD = 600.
 def build_framework(driver, setup, names, lane_opts=None, mgr_opts=None):
     """Two heads.  names: [(lane, head, tools, state)], every lane leases
     the stepper object '<driver> <lane>' that setup() has created."""
-    heads = [('extruder', dict(HEAD_FAST)), ('extruder1', dict(HEAD_FAST))]
+    heads = [(h, dict(HEAD_FAST)) for h in sorted(
+        set(['extruder', 'extruder1'] + [n[1] for n in names]))]
     lanes = []
     for i, (name, head, tools, state) in enumerate(names):
         o = dict(FAST, driver=driver, staged_distance='450',
@@ -485,14 +486,19 @@ EMU_LANES = [('g0', 'extruder1', [1], 'loaded'),
              ('g3', 'extruder1', [4], 'parked'),
              ('spool', 'extruder', [0], 'loaded')]
 
+# Three EMUs: head 0 has one spool, heads 1, 2 and 3 an MMU with 4 lanes
+EMUS_LANES = [('g%d' % (i,), 'extruder%d' % (i // 4 + 1,), [i + 1],
+               'parked' if i % 4 else 'loaded') for i in range(12)] + [
+    ('spool', 'extruder', [0], 'loaded')]
+
 class HappyHareParkedHeadTest(unittest.TestCase):
-    def build(self, idle_unload='cut'):
+    def build(self, idle_unload='cut', lanes=EMU_LANES):
         fw = {}
         def setup(printer):
             fw['mmu'] = mmu = printer.objects['mmu'] = FakeHH(
                 printer, 'mmu_exit', False)
-            mmu.gate_status = [1] * 4
-            mmu.moved = [0.] * 4
+            mmu.gate_status = [1] * (len(lanes) - 1)
+            mmu.moved = [0.] * (len(lanes) - 1)
             mmu.gate_selected, mmu.filament_pos = 0, 10
             mmu.monitoring = True
             def monitor(on):
@@ -500,11 +506,12 @@ class HappyHareParkedHeadTest(unittest.TestCase):
             mmu._enable_filament_monitoring = lambda: monitor(True)
             mmu._disable_filament_monitoring = lambda: monitor(False)
         printer, mgr, path = build_framework(
-            'happy_hare', setup, EMU_LANES, {'speed': '100', 'accel': '1000'},
+            'happy_hare', setup, lanes, {'speed': '100', 'accel': '1000'},
             {'tool_changes': 'parallel',
              'leave_gcode': 'CUT {{params.OLD_LANE}} {{params.LANE}}'})
         mmu = fw['mmu']
-        mgr.heads['extruder1'].idle_unload = idle_unload
+        for head in mgr.heads.values():
+            head.idle_unload = idle_unload
         self.log = []
         orig = printer.run_line
         toolhead = printer.lookup_object('toolhead')
@@ -581,6 +588,33 @@ class HappyHareParkedHeadTest(unittest.TestCase):
         self.assertEqual((mgr.ops_failed, mgr.changes_inline), (0, 0))
         self.assertEqual(mgr.changes_fast, 7)
         self.assertLess(max(took), 120.)
+    def test_three_mmus(self):
+        # Every head with an MMU gets its next lane while others print, up to
+        # two heads at the same time
+        printer, mgr, path, mmu = self.build(lanes=EMUS_LANES)
+        plan = [0, 1, 5, 9, 0, 2, 6, 10, 0, 3, 7, 11, 4, 8, 12, 0]
+        together = []
+        def main(p):
+            mgr.set_sequence(plan)
+            for tool in plan:
+                mgr.change_tool(tool)
+                self.assertEqual(mgr.active_head().loaded_lane,
+                                 mgr.lane_for_tool(tool))
+                if tool:
+                    self.assertEqual((mmu.gate_selected, mmu.filament_pos),
+                                     (tool - 1, 10))
+                elif together:
+                    self.assertEqual(mmu.filament_pos, 0)
+                together.append(len([h for h in mgr.heads.values()
+                                     if h.is_busy()]))
+                sim.sleep(p, 60.)
+        sim.run(printer, main, timeout=5000.)
+        self.assertEqual((mgr.ops_failed, mgr.changes_inline), (0, 0),
+                         mgr.last_error)
+        self.assertEqual(mgr.changes_fast, len(plan) - 1)
+        self.assertGreaterEqual(max(together), 1)
+        self.assertEqual(len([l for l, h in self.log
+                              if l.startswith('CUT')]), 9)
     def test_no_cut_if_the_lane_stays(self):
         printer, mgr, path, mmu = self.build()
         def main(p):

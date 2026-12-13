@@ -256,6 +256,38 @@ takes longer, but nothing breaks. `PARALLEL_STATUS` counts it as "inline".
 Keep `idle_unload: retract`. The parked head heats up and pulls the filament
 out hot.
 
+### MMUs on several heads
+
+Heads 1, 2 and 3 can each have their own MMU, with any number of lanes.
+Example:
+
+| Head 0 | Head 1 | Head 2 | Head 3 |
+|---|---|---|---|
+| prints from its spool | gets lane 3 | | |
+| parked | prints | gets its lane 5 | |
+| | cut, gets its next lane | prints | gets its next lane |
+
+While one head prints, all other heads get the lane that they need next. The
+more the colours move from head to head, the more time there is to preload.
+
+With Happy Hare 4, set up one unit per head:
+
+| | Head 1 | Head 2 | Head 3 |
+|---|---|---|---|
+| unit in `mmu_hardware_<unit>.cfg` | `unit0` | `unit1` | `unit2` |
+| `extruder_name` | `extruder1` | `extruder2` | `extruder3` |
+| `hh_gate`, for 4 lanes each | 0 to 3 | 4 to 7 | 8 to 11 |
+| `lease_stepper` | `mmu_stepper unit0_gear`, `unit0_gear_1`, ... | `mmu_stepper unit1_gear`, `unit1_gear_1`, ... | `mmu_stepper unit2_gear`, ... |
+| `staged_sensor: switch:filament_switch_sensor` | `mmu_exit_0` to `mmu_exit_3` | `mmu_exit_4` to `mmu_exit_7` | `mmu_exit_8` to `mmu_exit_11` |
+
+The gate and sensor numbers go on from unit to unit, the numbers of the gear
+motors start again. Start with `lanes/u1-emu.cfg`, remove the spools of heads
+2 and 3, and add one `[parallel_lane]` block per lane with a free tool
+number. Set `idle_unload: cut` for every head with a cutter.
+
+The U1 limits how many heads heat at the same time. If changes wait for
+heat, increase `preheat_time`.
+
 ### The same with AFC
 
 Choose `tool_changes: parallel`, `idle_unload: cut`, and call `AFC_CUT` in

@@ -43,7 +43,8 @@ purge, not for unloading and loading.
   the **same** toolhead follow each other, it has to unload and load while
   the print waits.
 * If a preload is not finished in time, the change waits for it.
-* Any number of lanes can feed one toolhead. Each lane needs its own motor.
+* Any number of lanes can feed one toolhead, and every toolhead can have its
+  own MMU. Each lane needs its own motor.
 
 Try it with the [multicolour cube](docs/Parallel_Test_Cube.md).
 

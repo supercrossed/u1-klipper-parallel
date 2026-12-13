@@ -159,14 +159,14 @@ parked, and its runout monitoring is off during that time.
 | **batch proof**: every step of X, Y, Z, E is identical with background motion | `python3 test/parallel/run_batch_tests.py` |
 | every lane layout and example loads, macros run | `python3 test/parallel/run_config_tests.py` |
 | the last two in another Klipper | add `--klipper <checkout of Klipper3d/klipper>` |
-| the real Happy Hare 4 with an EMU on head 1 | `python3 test/parallel/run_happy_hare_test.py <checkout of Happy-Hare>` |
+| the real Happy Hare 4 with one EMU on head 1, and three on heads 1 to 3 | `python3 test/parallel/run_happy_hare_test.py <checkout of Happy-Hare>` |
 
 Which test for which change:
 
 | You changed | Run |
 |---|---|
 | engine, manual stepper, background stepper | `test_parallel.py`, `test_manual.py`, batch proof in **both** Klipper versions |
-| lanes, tool change, cutting | `test_lanes.py`, `test_compat.py` (`HappyHareParkedHeadTest` is the reference setup, `test_cube` the test print) |
+| lanes, tool change, cutting | `test_lanes.py`, `test_compat.py` (`HappyHareParkedHeadTest` is the reference setup, `test_cube` the test print, `test_three_mmus` an MMU on three heads) |
 | AFC / Happy Hare code | `test_compat.py`, `run_happy_hare_test.py` |
 | materials, preheating | `test_material.py` |
 | slicer script | `test_postprocess.py` |

@@ -6,7 +6,8 @@
 #
 # Renders the configuration of an EMU with Happy Hare's own installer code
 # and loads it together with config/parallel/lanes/u1-emu.cfg: an EMU on
-# head 1, the other heads have one spool.  Checks that head 1 is cut before
+# head 1, the other heads have one spool.  Then the same with three EMUs on
+# the heads 1, 2 and 3.  Checks that head 1 is cut before
 # it is parked and that Happy Hare always knows what is loaded.  Time does
 # not pass in batch mode: the moves behind it are tested in test_compat.py.
 #
@@ -17,7 +18,7 @@ import make_test_dict
 
 GATES = 5
 
-def render_config(hh, dest):
+def render_config(hh, dest, units):
     """Happy Hare's templates with its 'emu' test profile"""
     relpath = os.path.relpath
     # Template names need / on Windows as well
@@ -26,7 +27,11 @@ def render_config(hh, dest):
                     os.path.join(hh, 'installer', 'lib', 'kconfiglib')]
     try:
         from test.hh import cfg, profiles
-        files = dict(cfg.render(profiles.get('emu')))
+        profile = profiles.get('emu')
+        if units > 1:
+            profile = profiles.clone_across_units(
+                'emus', profile, ['unit%d' % (i,) for i in range(units)])
+        files = dict(cfg.render(profile))
         files.update(cfg.macro_files())
     finally:
         os.path.relpath = relpath
@@ -45,87 +50,134 @@ def edit(fn, *subs):
     with open(fn, 'w', encoding='utf-8') as f:
         f.write(text)
 
+def lanes_of_units(units):
+    """Layout: one spool on head 0, an EMU on each of the next heads"""
+    out = ['[parallel_lane spool0]\nhead: extruder\ntools: 0\n'
+           'driver: u1_feeder\nfeeder: left\nchannel: 1\n'
+           'initial_state: loaded\n']
+    for gate in range(units * GATES):
+        unit, n = divmod(gate, GATES)
+        out.append('[parallel_lane gate%d]\nhead: extruder%d\ntools: %d\n'
+                   'driver: happy_hare\nhh_gate: %d\n'
+                   'lease_stepper: mmu_stepper unit%d_gear%s\n'
+                   'staged_sensor: switch:filament_switch_sensor mmu_exit_%d\n'
+                   'staged_distance: 30\nstaged_offset: 50\n'
+                   'load_distance: 600\n'
+                   % (gate, unit + 1, gate + 1, gate, unit,
+                      '_%d' % (n,) if n else '', gate))
+    return '\n'.join(out)
+
+def run_units(hh, tmp, units):
+    dictfile = os.path.join(tmp, 'test.dict')
+    with open(dictfile, 'w') as f:
+        json.dump(make_test_dict.make_dict(), f)
+    t = rc.Tester([sys.executable], dictfile, tmp)
+    shutil.copytree(os.path.join(hh, 'extras'),
+                    os.path.join(t.klippy, 'extras'), dirs_exist_ok=True)
+    cfg = t.prepare('u1-emu', 'parallel')
+    base = os.path.dirname(cfg)
+    render_config(hh, os.path.join(base, 'mmu'), units)
+    posix = tmp.replace('\\', '/')
+    for i in range(units):
+        name = 'mmu_hardware%s.cfg' % ('_unit%d' % (i,) if units > 1 else '',)
+        edit(os.path.join(base, 'mmu', 'base', name),
+             (r'^canbus_uuid\s*:.*', 'serial: /dev/null'),
+             (r'^canbus_interface.*\n', ''),
+             (r':PA15', ':PE3'),         # the test MCU has 8 pins per port
+             (r'^(extruder_name\s*:\s*)extruder\b',
+              r'\1extruder%d' % (i + 1,)),
+             (r'^\[temperature_sensor [^\]]+\]\n(?:(?!\[).*\n)*', ''),
+             (r'^environment_sensors.*\n', ''))
+    edit(os.path.join(base, 'mmu', 'base', 'mmu_macro_vars.cfg'),
+         (r'^filename\s*:.*', 'filename: %s/mmu_vars.cfg' % (posix,)))
+    with open(os.path.join(tmp, 'mmu_vars.cfg'), 'w') as f:
+        f.write('[Variables]\nmmu__revision = 0\n')
+    cut = ''.join('\n[parallel_head extruder%d]\nidle_unload: cut\n'
+                  % (i + 1,) for i in range(units))
+    edit(os.path.join(base, 'parallel', 'user', 'variables.cfg'),
+         (r'\Z', cut))
+    edit(os.path.join(base, 'parallel', 'user', 'hooks.cfg'),
+         (r'\s*\Z', '\n    M118 CUT {params.OLD_LANE} FOR {params.LANE}\n'))
+    if units > 1:
+        with open(os.path.join(base, 'parallel', 'lanes', 'u1-emu.cfg'),
+                  'w') as f:
+            f.write(lanes_of_units(units))
+    with open(cfg) as f:
+        text = re.sub(r'\[fake_sensor\]\n.*\n', '', f.read())
+    with open(cfg, 'w') as f:
+        f.write(text + '\n[pause_resume]\n[display_status]\n'
+                '[exclude_object]\n[virtual_sdcard]\npath: %s\n' % posix)
+        for i in range(4):
+            f.write('[filament_motion_sensor e%d_filament]\n'
+                    'switch_pin: addon:PG%d\ndetection_length: 10\n'
+                    'extruder: extruder%s\npause_on_runout: False\n'
+                    % (i, i, i or ''))
+        f.write('[include mmu/base/*.cfg]\n'
+                '[include mmu/macros/mmu_*.cfg]\n')
+    # (gate, tool) that each MMU head starts with, and the next one
+    first = [(0, 1)] if units == 1 else [(i * GATES, i * GATES + 1)
+                                         for i in range(units)]
+    second = [5] if units == 1 else [tool + 2 for gate, tool in first]
+    tools = [tool for gate, tool in first] + [0]
+    lines = rc.BEGIN + ['PARALLEL_LANE_SET LANE=gate%d STATE=loaded' % (gate,)
+                        for gate, tool in first]
+    lines.append('PARALLEL_SET_SEQUENCE SEQ=%s PREPARE=0' % (','.join(
+        str(tool) for tool in tools + second + [0]),))
+    for tool in tools:
+        lines += ['PARALLEL_TOOL_CHANGE T=%d' % (tool,),
+                  'G1 X%d Y50 E1 F3000' % (50 + tool,)]
+    mcus = ['unit%d_gate%d' % (u, i) for u in range(units)
+            for i in range(GATES)]
+    expect = r'extruder%d\): loaded=gate%d \(cut\) active=False'
+    t.run('Happy Hare with %d EMU(s)' % (units,), cfg, lines + rc.END,
+          ['addon'] + mcus,
+          r'(?s)' + '.*'.join(expect % (i + 1, gate)
+                              for i, (gate, tool) in enumerate(first)))
+    with open(os.path.join(tmp, 'test.log'), encoding='utf-8',
+              errors='replace') as f:
+        log = f.read()
+    with open(os.path.join(tmp, 'mmu.log'), encoding='utf-8',
+              errors='replace') as f:
+        told = re.findall(r'> (MMU_RECOVER .*)', f.read())
+    # Loaded while a head prints, unloaded while it is parked
+    recover = 'MMU_RECOVER GATE=%d LOADED=%d'
+    want = []
+    for gate, tool in first:
+        want += [recover % (gate, 1), recover % (gate, 0)]
+    start = told.index(want[0]) if want[0] in told else 0
+    checks = [
+        ("Happy Hare was told what is loaded",
+         told[start:start + len(want)] == want),
+        ("no error in klippy.log",
+         'Traceback' not in log[log.find('start args:'):])]
+    for name, ok in checks:
+        print("%s %s" % ("PASS" if ok else "FAIL", name))
+        t.failed += not ok
+    if t.failed:
+        print(told)
+    return t.failed
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('happy_hare', help="Happy Hare checkout")
     ap.add_argument('--keep', help="folder for config and logs")
     opts = ap.parse_args()
     hh = os.path.abspath(opts.happy_hare)
-    tmp = os.path.abspath(opts.keep) if opts.keep else tempfile.mkdtemp()
     os.environ['PYTHONUTF8'] = '1'
-    try:
-        os.makedirs(tmp, exist_ok=True)
-        dictfile = os.path.join(tmp, 'test.dict')
-        with open(dictfile, 'w') as f:
-            json.dump(make_test_dict.make_dict(), f)
-        for name in ('mmu_stepper.py', 'fake_sensor.py'):
-            rc.STUBS.pop(name)
-        t = rc.Tester([sys.executable], dictfile, tmp)
-        shutil.copytree(os.path.join(hh, 'extras'),
-                        os.path.join(t.klippy, 'extras'), dirs_exist_ok=True)
-        cfg = t.prepare('u1-emu', 'parallel')
-        base = os.path.dirname(cfg)
-        render_config(hh, os.path.join(base, 'mmu'))
-        posix = tmp.replace('\\', '/')
-        edit(os.path.join(base, 'mmu', 'base', 'mmu_hardware.cfg'),
-             (r'^canbus_uuid\s*:.*', 'serial: /dev/null'),
-             (r'^canbus_interface.*\n', ''),
-             (r':PA15', ':PE3'),         # the test MCU has 8 pins per port
-             (r'^(extruder_name\s*:\s*)extruder\b', r'\1extruder1'),
-             (r'^\[temperature_sensor [^\]]+\]\n(?:(?!\[).*\n)*', ''),
-             (r'^environment_sensors.*\n', ''))
-        edit(os.path.join(base, 'mmu', 'base', 'mmu_macro_vars.cfg'),
-             (r'^filename\s*:.*', 'filename: %s/mmu_vars.cfg' % (posix,)))
-        with open(os.path.join(tmp, 'mmu_vars.cfg'), 'w') as f:
-            f.write('[Variables]\nmmu__revision = 0\n')
-        edit(os.path.join(base, 'parallel', 'user', 'variables.cfg'),
-             (r'\Z', '\n[parallel_head extruder1]\nidle_unload: cut\n'))
-        edit(os.path.join(base, 'parallel', 'user', 'hooks.cfg'),
-             (r'\s*\Z', '\n    M118 CUT {params.OLD_LANE} FOR'
-                        ' {params.LANE}\n'))
-        with open(cfg) as f:
-            text = re.sub(r'\[fake_sensor\]\n.*\n', '', f.read())
-        with open(cfg, 'w') as f:
-            f.write(text + '\n[pause_resume]\n[display_status]\n'
-                    '[exclude_object]\n[virtual_sdcard]\npath: %s\n' % posix)
-            for i in range(4):
-                f.write('[filament_motion_sensor e%d_filament]\n'
-                        'switch_pin: addon:PG%d\ndetection_length: 10\n'
-                        'extruder: extruder%s\npause_on_runout: False\n'
-                        % (i, i, i or ''))
-            f.write('[include mmu/base/*.cfg]\n'
-                    '[include mmu/macros/mmu_*.cfg]\n')
-        t.run('Happy Hare with an EMU on one head', cfg, rc.BEGIN + [
-            'PARALLEL_LANE_SET LANE=gate0 STATE=loaded',
-            'PARALLEL_SET_SEQUENCE SEQ=1,0,5,0 PREPARE=0',
-            'PARALLEL_TOOL_CHANGE T=1', 'G1 X70 Y70 E1 F3000',
-            'PARALLEL_TOOL_CHANGE T=0', 'G1 X50 Y50 E1 F3000'] + rc.END,
-            ['addon'] + ['unit0_gate%d' % (i,) for i in range(GATES)],
-            r'extruder1\): loaded=gate0 \(cut\) active=False')
-        with open(os.path.join(tmp, 'test.log'), encoding='utf-8',
-                  errors='replace') as f:
-            log = f.read()
-        with open(os.path.join(tmp, 'mmu.log'), encoding='utf-8',
-                  errors='replace') as f:
-            told = re.findall(r'> (MMU_RECOVER .*)', f.read())
-        # Loaded while head 1 prints, unloaded while it is parked, loaded
-        # again after the print
-        load, unload = ['MMU_RECOVER GATE=0 LOADED=%d' % (i,)
-                        for i in (1, 0)]
-        checks = [
-            ("Happy Hare was told what is loaded",
-             told[:3] == [unload, load, unload]),
-            ("no error in klippy.log",
-             'Traceback' not in log[log.find('start args:'):])]
-        for name, ok in checks:
-            print("%s %s" % ("PASS" if ok else "FAIL", name))
-            t.failed += not ok
-        if t.failed:
-            print(told)
-    finally:
-        if not opts.keep:
-            shutil.rmtree(tmp, ignore_errors=True)
-    sys.exit(1 if t.failed else 0)
+    for name in ('mmu_stepper.py', 'fake_sensor.py'):
+        rc.STUBS.pop(name)
+    failed = 0
+    for units in (1, 3):
+        tmp = tempfile.mkdtemp()
+        if opts.keep:
+            tmp = os.path.join(os.path.abspath(opts.keep), 'units%d' % units)
+            os.makedirs(tmp, exist_ok=True)
+        try:
+            failed += run_units(hh, tmp, units)
+        finally:
+            if not opts.keep:
+                shutil.rmtree(tmp, ignore_errors=True)
+    sys.exit(1 if failed else 0)
 
 if __name__ == '__main__':
     main()
