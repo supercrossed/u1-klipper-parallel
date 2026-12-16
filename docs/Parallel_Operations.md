@@ -51,12 +51,15 @@ Klipper Parallel follows this rule directly and never asks the print queue.
   with a TMC driver is switched on for the first time. Background motors
   skip that step.
 * **Protection.** If a tool change needs a toolhead that still moves in the
-  background, it waits until that move is done. On the U1 it waits before
+  background, it waits until that move is done (up to `wait_timeout`, then
+  5 minutes for the motor). On the U1 it waits before the toolhead is
+  picked up. A job that starts on the toolhead after that is stopped once
   the toolhead is picked up. If the owner of a borrowed motor (AFC, Happy
   Hare) takes it while it moves, the background job stops and its lane is
-  marked as an error. `M84` waits up to 2 minutes, then stops the
-  background motion and marks those lanes as an error. The idle timeout
-  does not switch the printer off while a background job runs.
+  marked as an error. The job can not use the motor again. `M84` waits up
+  to 2 minutes, then stops the background motion and marks those lanes as
+  an error. The idle timeout does not switch the printer off while a
+  background job runs.
 
 It is plain Python on the host computer. The firmware of the MCUs stays the
 same, so it does not matter which board the motor is connected to.

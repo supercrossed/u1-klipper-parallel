@@ -918,7 +918,9 @@ class StepperLease(object):
     another motion queue, ...) its first call to one of GUARDED_METHODS
     stops the background operation and waits only for the motion that is
     already committed (OWNER_WAIT_TIMEOUT at most).  The operation fails
-    and its lane ends in the error state.  This is a safety net: the
+    and its lane ends in the error state.  Until it has ended (no holder
+    left) acquire() refuses the stepper, also after a forced take-back, so
+    a cancelled operation never moves it again.  This is a safety net: the
     framework hooks in parallel_compat wait for us before the framework
     starts.  Not every owner swaps the kinematics before it reads a print
     time (AFC's drip_move reads it first), so the wait has to be short.
@@ -941,6 +943,10 @@ class StepperLease(object):
         # operation still needs the stepper (even between two leases)
         self.holders = []
         self.in_call = False
+        # Set while the owner has taken the stepper back and the operation
+        # that used it still runs: acquire() refuses then
+        self.taken_back = None
+        self.free_timer = None
         self._orig = {}
         self._install_guard()
         pm.avoid_enable_stall(stepper)
@@ -983,34 +989,57 @@ class StepperLease(object):
                         " motion", name, self.name)
         # Stop the job: no new motion, the lane manager cancels the
         # operation that holds the stepper
-        reason = "%s needs the stepper" % (name,)
+        self.block_until_free("%s needs the stepper" % (name,))
+        self.printer.send_event("parallel_motion:owner_takeover", self)
+        self.mover.stop()
+        reactor = self.pm.reactor
+        eventtime = reactor.monotonic()
+        end = eventtime + OWNER_WAIT_TIMEOUT
+        while self.is_held():
+            if self.printer.is_shutdown():
+                return
+            if eventtime > end:
+                # Never raise: the owner may be in the middle of a tool
+                # change.  Take the stepper back by force.  The block stays
+                # until the operation has ended.
+                logging.error("parallel_motion: %s: background job did"
+                              " not stop, %s takes the stepper",
+                              self.name, name)
+                self.release(force=True)
+                return
+            if self.active and not self.mover.is_busy() and \
+               self.mover.all_steps_generated() and \
+               not any([cb() for cb in self.holders]):
+                self.release(wait=False)
+            eventtime = reactor.pause(eventtime + DONE_CHECK_TIME)
+        self._check_free(reactor.monotonic())
+    def block_until_free(self, reason):
+        """No new motion and no acquire() until every holder is False."""
+        self.taken_back = reason
         self.mover.set_lock(reason)
-        try:
-            self.printer.send_event("parallel_motion:owner_takeover", self)
-            self.mover.stop()
+        if self.free_timer is None:
             reactor = self.pm.reactor
-            eventtime = reactor.monotonic()
-            end = eventtime + OWNER_WAIT_TIMEOUT
-            while self.is_held():
-                if self.printer.is_shutdown():
-                    return
-                if eventtime > end:
-                    # Never raise: the owner may be in the middle of a
-                    # tool change.  Take the stepper back by force.
-                    logging.error("parallel_motion: %s: background job did"
-                                  " not stop, %s takes the stepper",
-                                  self.name, name)
-                    self.release(force=True)
-                    return
-                if self.active and not self.mover.is_busy() and \
-                   self.mover.all_steps_generated() and \
-                   not any([cb() for cb in self.holders]):
-                    self.release(wait=False)
-                eventtime = reactor.pause(eventtime + DONE_CHECK_TIME)
-        finally:
-            if self.mover.lock_reason == reason:
-                self.mover.set_lock(None)
+            self.free_timer = reactor.register_timer(
+                self._check_free, reactor.monotonic() + DONE_CHECK_TIME)
+    def _check_free(self, eventtime):
+        reactor = self.pm.reactor
+        if self.taken_back is not None and \
+           any([cb() for cb in self.holders]):
+            return eventtime + DONE_CHECK_TIME
+        if self.taken_back is not None and \
+           self.mover.lock_reason == self.taken_back:
+            self.mover.set_lock(None)
+        self.taken_back = None
+        if self.free_timer is not None:
+            reactor.unregister_timer(self.free_timer)
+            self.free_timer = None
+        return reactor.NEVER
     def acquire(self):
+        if self.taken_back is not None:
+            # The owner took the stepper back from a job that still runs
+            raise self.printer.command_error(
+                "%s: taken back by its owner (%s)"
+                % (self.name, self.taken_back))
         if self.active:
             return self.mover
         st = self.stepper
@@ -1119,6 +1148,7 @@ class PrinterParallelMotion(object):
                                self.cmd_PARALLEL_MOTION_STATUS,
                                desc=self.cmd_PARALLEL_MOTION_STATUS_help)
         self._orig_set_extruder = None
+        self._picking = None    # extruder that cmd_SWITCH_EXTRUDER picks
         self.busy_checks = []
     def register_mover(self, mover):
         self.movers.append(mover)
@@ -1220,7 +1250,8 @@ class PrinterParallelMotion(object):
         def set_extruder(extruder, extrude_pos, *args, **kwargs):
             # Never raise here: the U1 calls this after the physical pick
             try:
-                pm._before_activate(extruder)
+                pm._before_activate(extruder,
+                                    picked=pm._picking is extruder)
             except Exception as e:
                 pm._abort_activation(extruder, e)
             return orig(extruder, extrude_pos, *args, **kwargs)
@@ -1237,9 +1268,15 @@ class PrinterParallelMotion(object):
         orig = extruder.cmd_SWITCH_EXTRUDER
         def cmd_SWITCH_EXTRUDER(gcmd, *args, **kwargs):
             action = gcmd.get_command_parameters().get('ACTION')
-            if action != 'PARK' and not kwargs.get('forced_park'):
-                self._before_activate(extruder, "parallel_motion:pre_pick")
-            return orig(gcmd, *args, **kwargs)
+            if action == 'PARK' or kwargs.get('forced_park'):
+                return orig(gcmd, *args, **kwargs)
+            self._before_activate(extruder, "parallel_motion:pre_pick")
+            # set_extruder runs after the physical pick: no long wait there
+            self._picking = extruder
+            try:
+                return orig(gcmd, *args, **kwargs)
+            finally:
+                self._picking = None
         extruder.cmd_SWITCH_EXTRUDER = cmd_SWITCH_EXTRUDER
     def _guard_motor_off(self):
         # M84 (also part of PRINT_START / PRINT_END macros, idle_timeout)
@@ -1299,15 +1336,20 @@ class PrinterParallelMotion(object):
             eventtime = self.reactor.pause(eventtime + DONE_CHECK_TIME)
         return True
     def _before_activate(self, extruder,
-                         event="parallel_motion:pre_activate"):
+                         event="parallel_motion:pre_activate", picked=False):
+        # picked: the toolhead is already picked up (U1 set_extruder after
+        # cmd_SWITCH_EXTRUDER), stop the job instead of waiting for it
         es = getattr(extruder, 'extruder_stepper', None)
         st = getattr(es, 'stepper', None)
         if st is None:
             return
+        if picked:
+            # The job must not borrow the stepper again
+            self._block_lease(extruder, st)
         # The lane manager finishes (or cancels) a background operation on
         # this head first.  Sent even when nothing is leased right now: an
         # operation can be between two moves.
-        self.printer.send_event(event, extruder)
+        self.printer.send_event(event, extruder, picked)
         lease = self.find_active_lease(st)
         if lease is None:
             return
@@ -1315,7 +1357,15 @@ class PrinterParallelMotion(object):
                      lease.name)
         # Let a running background move finish, then hand the stepper back
         # before the toolhead uses it
-        lease.release(wait=True, stop=False, timeout=lease.guard_timeout)
+        if picked:
+            lease.release(wait=True, stop=True, timeout=STOP_WAIT_TIME)
+        else:
+            lease.release(wait=True, stop=False, timeout=lease.guard_timeout)
+    def _block_lease(self, extruder, stepper):
+        lease = self.find_lease(stepper) if stepper is not None else None
+        if lease is not None and lease.is_held():
+            lease.block_until_free("%s activated"
+                                   % (getattr(extruder, 'name', '?'),))
     def _abort_activation(self, extruder, err):
         # The toolhead is already picked: stop the background job and give
         # the stepper back, its operation fails
@@ -1327,6 +1377,8 @@ class PrinterParallelMotion(object):
             gcode.respond_info(msg)
         st = getattr(getattr(extruder, 'extruder_stepper', None), 'stepper',
                      None)
+        # The job may still run: it must not borrow the stepper again
+        self._block_lease(extruder, st)
         lease = self.find_active_lease(st)
         if lease is None:
             return

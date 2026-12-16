@@ -846,27 +846,35 @@ class ParallelLanes(object):
         for obj in list(self.lanes.values()) + list(self.heads.values()):
             if obj.op is not None and not obj.op.done:
                 obj.op.cancel_requested = True
-    def _wait_head_op(self, extruder):
+    def _wait_head_op(self, extruder, picked=False):
         # A background operation on that head must end first (command
-        # context, before the toolhead is picked up)
+        # context).  Before the pick it may take up to wait_timeout.  Once
+        # the toolhead is picked up (picked) the operation is stopped.
         name = getattr(extruder, 'name', None)
         for head in self.heads.values():
             if head.extruder_name != name:
                 continue
             if head.is_busy() and self.can_pause:
                 op = head.op
-                self.respond("parallel: %s waits for %s"
-                             % (head.name, op.name))
-                if not op.wait(self.wait_timeout):
+                timeout = self.wait_timeout
+                if picked:
+                    op.cancel_requested = True
+                    timeout = parallel_motion.STOP_WAIT_TIME
+                    self.respond("parallel: %s picked up, stopping %s"
+                                 % (head.name, op.name))
+                else:
+                    self.respond("parallel: %s waits for %s"
+                                 % (head.name, op.name))
+                if not op.wait(timeout):
                     op.cancel_requested = True
                     raise self.printer.command_error(
                         "Timeout waiting for %s before activating %s"
                         % (op.name, head.name))
-    def _handle_pre_activate(self, extruder):
+    def _handle_pre_activate(self, extruder, picked=False):
         # An extruder becomes the active one (any toolchange path)
         name = getattr(extruder, 'name', None)
         try:
-            self._wait_head_op(extruder)
+            self._wait_head_op(extruder, picked)
         finally:
             for head in self.heads.values():
                 if head.extruder_name == name:

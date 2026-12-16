@@ -154,6 +154,69 @@ class InterlockTest(unittest.TestCase):
         self.assertLess(waited, pmod.OWNER_WAIT_TIMEOUT + 1.)
         self.assertFalse(lease.active)
         self.assertEqual(st.tq, 'my_tq')
+    def test_taken_back_stepper_stays_blocked(self):
+        # After a forced take-back the job that still runs (its holder is
+        # True) must not borrow the stepper again until it has ended
+        printer, mgr, path, bgs = two_heads()
+        pm = mgr.pm
+        running = [True]
+        def main(p):
+            st = p.objects['extruder1'].extruder_stepper.stepper
+            lease = pm.get_lease('extruder1')
+            lease.holders.append(lambda: running[0])
+            st.set_trapq('owner_tq2')
+            refused = []
+            try:
+                lease.acquire()
+            except sim.CommandError as e:
+                refused.append(str(e))
+            mover = lease.mover
+            req = pmod.MotionRequest('move', target=-5., relative=True,
+                                     speed=10., accel=500.)
+            try:
+                mover.submit(req)
+            except sim.CommandError as e:
+                refused.append(str(e))
+            tq_blocked = st.tq
+            # The job ends: the stepper can be leased again
+            running[0] = False
+            p.reactor.pause(p.reactor.monotonic() + 1.)
+            free = (lease.taken_back, mover.lock_reason)
+            lease.acquire()
+            tq_again = st.tq
+            lease.release(wait=False)
+            return refused, tq_blocked, free, tq_again, mover
+        refused, tq_blocked, free, tq_again, mover = sim.run(printer, main)
+        self.assertEqual(len(refused), 2)
+        self.assertEqual(tq_blocked, 'owner_tq2')
+        self.assertEqual(free, (None, None))
+        self.assertIs(tq_again, mover.trapq)
+    def test_picked_toolhead_stops_the_job(self):
+        # U1: an operation that runs when set_extruder is called after the
+        # physical pick is stopped at once, not waited for
+        printer, mgr, path, bgs = two_heads(
+            lane_extra={'b1': {'speed': '5'}})
+        ext = printer.objects['extruder1']
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            t0 = p.reactor.monotonic()
+            mgr.pm._picking = ext
+            try:
+                p.objects['toolhead'].set_extruder(ext, 0.)
+            finally:
+                mgr.pm._picking = None
+            waited = p.reactor.monotonic() - t0
+            op.wait(30.)
+            lease = mgr.heads['extruder1'].get_lease()
+            return op, waited, lease
+        op, waited, lease = sim.run(printer, main)
+        self.assertTrue(op.cancel_requested)
+        self.assertLess(waited, pmod.STOP_WAIT_TIME + 1.)
+        self.assertIsNotNone(op.error)
+        self.assertFalse(lease.active)
+        st = ext.extruder_stepper.stepper
+        self.assertEqual((st.sk, st.tq), ('owner_sk', 'owner_tq'))
     def test_owner_guard_cancels_the_operation(self):
         # The owner needs a stepper while a lane operation holds it: the
         # operation fails and its lane is in the error state

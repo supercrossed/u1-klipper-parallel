@@ -154,6 +154,35 @@ class RealStepperTest(unittest.TestCase):
         self.assertEqual(self.lease.owner_waits, 1)
         self.assertAlmostEqual(self.lease.total_moved, moved, delta=.01)
         self.assertEqual(self.stepper.get_trapq(), self.owner_tq)
+    def test_forced_take_back_blocks_the_job(self):
+        # The job does not stop in time: the owner takes the stepper by
+        # force, and the job can not borrow it again while it runs
+        running = [True]
+        self.lease.holders.append(lambda: running[0])
+        reactor = self.printer.reactor
+        def main(p):
+            sim.sleep(p, .1)
+            before = len(reactor._timers)
+            self.lease.acquire().submit(Request(target=400., speed=5.))
+            sim.sleep(p, .5)
+            self.stepper.set_position((0., 0., 0.))
+            errors = []
+            try:
+                self.lease.acquire()
+            except sim.CommandError as e:
+                errors.append(e)
+            tq = self.stepper.get_trapq()
+            running[0] = False
+            sim.sleep(p, 1.)
+            return errors, tq, before, len(reactor._timers)
+        errors, tq, before, after = sim.run(self.printer, main)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(tq, self.owner_tq)
+        self.assertEqual(self.stepper.get_trapq(), self.owner_tq)
+        self.assertFalse(self.lease.active)
+        self.assertIsNone(self.lease.taken_back)
+        self.assertIsNone(self.lease.mover.lock_reason)
+        self.assertEqual(after, before)
     def test_short_commit_horizon(self):
         # Pieces are split at the step generation time plus chunk_time
         mover = self.lease.mover

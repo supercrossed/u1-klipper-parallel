@@ -277,10 +277,16 @@ and waits return immediately). Use the simulation harness for those.
   than `seek_max_overshoot` (10 mm) ahead of the real motor position: it
   stops and waits (`_limit_seek`). A sensor that switches before the slow
   window is passed at full speed, the engine warns.
-* The owner guard and a toolhead activation never wait long (`M84` up to
-  2 min): they stop the background job, wait only for committed motion and
-  the operation fails (lane in error). On the U1 the wait before a pick is in
-  `cmd_SWITCH_EXTRUDER` (wrapped per extruder), `set_extruder` never raises.
+* The owner guard stops the background job, waits only for committed
+  motion (20 s at most, then it takes the stepper by force) and the
+  operation fails (lane in error). Until that operation has ended the lease
+  refuses `acquire()` (`block_until_free`).
+* A toolhead activation waits for a job on that toolhead: up to
+  `wait_timeout` for the operation, then `guard_timeout` for the move. On
+  the U1 this wait is in `cmd_SWITCH_EXTRUDER` (wrapped per extruder),
+  before the pick. After the pick `set_extruder` never raises and does not
+  wait long: it stops the job (`STOP_WAIT_TIME`, 10 s). `M84` waits up to
+  2 min, then stops all background motion.
 
 ## Status / what is open
 

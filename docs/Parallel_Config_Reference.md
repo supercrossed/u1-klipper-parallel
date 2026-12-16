@@ -124,7 +124,7 @@ NAME is usually the extruder section name.
 | `speed` / `accel` | 60 / 600 | lane move speed / accel |
 | `seek_speed` / `seek_window` | 10 / 40 | slow sensor approach |
 | `load_seek_speed` | `seek_speed` | slow approach to the toolhead sensor |
-| `seek_max_overshoot` | 10 | how far the lane may pass a sensor in the slow approach (mm). It stops and waits if the step generation runs too far ahead (U1 while printing, `G4`). 0 = no limit |
+| `seek_max_overshoot` | 10 | how far the lane may pass a sensor in the slow approach (mm). It stops and waits if the step generation runs too far ahead (U1 while printing, `G4`). 0 = no limit. Not used by lanes on a U1 feeder (`driver: u1_feeder`) |
 | `seek_extra` | 60 | extra travel allowed past the nominal distance when seeking |
 | `gate_sensor` | – | filament present at the lane gate |
 | `staged_sensor` | – | sensor at the staging point (before the merge) |

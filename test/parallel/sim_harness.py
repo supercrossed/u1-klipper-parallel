@@ -348,6 +348,7 @@ class FakePrinter(object):
             pm.is_ready = False
             pm.quiet_steppers = []
             pm._orig_set_extruder = None
+            pm._picking = None
             pm.busy_checks = []
             pm.backend.register_hook(pm._step_gen_hook)
             self.objects[name] = pm
