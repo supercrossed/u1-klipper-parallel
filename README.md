@@ -100,7 +100,7 @@ Every step is in the [U1 setup guide](docs/Parallel_U1_Setup.md).
 |---|---|---|
 | Move motors in the background | yes, with every MCU board | yes |
 | Preload lanes and parked toolheads | yes, you write the tool change G-Code ([example](config/parallel/examples/mainline-toolchanger.cfg)) | yes, configs are ready |
-| AFC, Happy Hare 4 | should work, not tested yet | tested in simulation, Happy Hare is experimental |
+| AFC, Happy Hare 4 | should work, not tested yet | AFC: stand-in only. Happy Hare: the real 4.2.0 code in simulation, experimental |
 | Firmware image | not needed | yes |
 
 ## Documentation

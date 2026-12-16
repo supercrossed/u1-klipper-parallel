@@ -50,6 +50,7 @@ HEAT_RETRY_TIME = 1.    # background heat that waits for a free heater slot
 # (INACTIVE_EXTRUDER_TEMP_DELTA of heaters.py)
 HEAT_SLOT_DELTA = 2.
 DEFAULT_TIP_MOVES = "-2:30, 1:10, -4:40"
+DEFAULT_LANE_ACCEL = 600.
 
 # Characters that would end a quoted G-Code parameter or the command
 UNSAFE_PARAM_R = re.compile(r'["\';#*\r\n]')
@@ -601,7 +602,9 @@ class ParallelLane(object):
             'stepper': 'stepper', 'lease': 'lease', 'afc': 'afc',
             'happy_hare': 'happy_hare', 'u1_feeder': 'u1_feeder'}, 'stepper')
         self.speed = config.getfloat('speed', 60., above=0.)
-        self.accel = config.getfloat('accel', 600., above=0.)
+        # Not set: the value of the framework (AFC), else 600
+        self.accel_config = config.getfloat('accel', None, above=0.)
+        self.accel = self.accel_config or DEFAULT_LANE_ACCEL
         self.seek_speed = config.getfloat('seek_speed', 10., above=0.)
         self.load_seek_speed = config.getfloat('load_seek_speed',
                                                self.seek_speed, above=0.)
@@ -1485,6 +1488,9 @@ class ParallelLanes(object):
         if lane.state == LANE_ERROR:
             raise LaneError("lane %s is in error state (%s)"
                             % (lane.name, lane.error))
+        if lane.compat is not None and not lane.compat.may_stage(lane):
+            # A staged lane would block the framework (AFC virtual hub)
+            return lane.state
         self._check_gate(lane)
         sensor = lane.staged_sensor
         if sensor is not None:
@@ -1564,6 +1570,13 @@ class ParallelLanes(object):
         if sensor is not None and (not sensor.get_state() or
                                    self._staged_sensor_owner(lane)):
             sensor = None
+        # The framework's own rest point: behind a switch of this lane
+        # (AFC virtual hub: its load switch), then clear_dist further
+        clear_dist = None
+        if lane.staged_sensor is None and lane.compat is not None:
+            park = lane.compat.park_sensor(lane)
+            if park is not None and park[0].get_state():
+                sensor, clear_dist = park
         if not from_loaded and lane.state == LANE_ERROR and \
            sensor is None and self.can_pause:
             raise LaneError(
@@ -1582,15 +1595,25 @@ class ParallelLanes(object):
             op.begin_lane(lane)
             if sensor is not None:
                 op.set_phase("retract to staged sensor")
-                expect = max(1., in_head + lane.staged_offset)
-                req = self._lane_seek(op, lane, -expect, sensor, False, 0.)
+                if clear_dist is None:
+                    expect = in_head + lane.staged_offset
+                elif from_loaded:
+                    expect = in_head + self._staged_point(lane) - clear_dist
+                else:
+                    expect = (travel if travel > 0. else
+                              self._staged_point(lane)) - clear_dist
+                req = self._lane_seek(op, lane, -max(1., expect), sensor,
+                                      False, 0.)
                 if req.result != 'triggered' and self.can_pause:
                     lane.set_state(LANE_ERROR, "staged sensor did not clear")
                     raise LaneError("lane %s: staged sensor did not clear"
                                     % (lane.name,))
-                dist = self._sensor_distance(lane)
-                if not from_loaded:
-                    dist = max(0., dist - lane.rest_offset)
+                if clear_dist is not None:
+                    dist = clear_dist
+                else:
+                    dist = self._sensor_distance(lane)
+                    if not from_loaded:
+                        dist = max(0., dist - lane.rest_offset)
                 lane.in_path = False    # out of the merge
                 self.request_save()
             elif from_loaded:

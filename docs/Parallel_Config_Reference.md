@@ -122,13 +122,13 @@ NAME is usually the extruder section name.
 | `driver` | stepper | `stepper`, `lease`, `afc`, `happy_hare`, `u1_feeder` |
 | `material` | – | filament type, if neither the slicer nor AFC / Happy Hare tells it |
 | `stage_only` | AFC, Happy Hare: set by `tool_changes`, others: False | only stage this lane, never load a toolhead with it |
-| `speed` / `accel` | 60 / 600 | lane move speed / accel |
+| `speed` / `accel` | 60 / 600 | lane move speed / accel. AFC lanes without `accel`: AFC's `long_moves_accel` of the lane |
 | `seek_speed` / `seek_window` | 10 / 40 | slow sensor approach |
 | `load_seek_speed` | `seek_speed` | slow approach to the toolhead sensor |
 | `seek_max_overshoot` | 10 | how far the lane may pass a sensor in the slow approach (mm). It stops and waits if the step generation runs too far ahead (U1 while printing, `G4`). 0 = no limit. Not used by lanes on a U1 feeder (`driver: u1_feeder`) |
 | `seek_extra` | 60 | extra travel allowed past the nominal distance when seeking |
 | `gate_sensor` | – | filament present at the lane gate |
-| `staged_sensor` | – | sensor at the staging point (before the merge) |
+| `staged_sensor` | – | sensor at the staging point (before the merge). AFC with a virtual hub (EMU): the lane's own load switch, `attr:AFC_stepper <lane>:raw_load_state` |
 | `toolhead_sensor` | the toolhead's | another filament sensor than the one of the toolhead |
 | `staged_distance` | 500 | rest position → staged (seek max or blind distance) |
 | `staged_offset` | 0 | stop this far past (+) / before (−) the staged sensor |

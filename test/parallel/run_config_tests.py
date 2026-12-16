@@ -39,6 +39,8 @@ def load_config_prefix(config):
         res.tool_loaded = loaded
     res.set_tool_loaded = lambda gcmd: set_loaded(True)
     res.set_tool_unloaded = lambda gcmd: set_loaded(False)
+    res.prep_state = True           # filament in the lane
+    res.raw_load_state = False      # behind its load switch
     return res
 """,
     'fake_sensor.py': """
@@ -155,6 +157,9 @@ LAYOUTS = {
     # 8 lanes on two heads: T4 is the first tool of the second head
     'u1-afc': [loaded('lane1'), loaded('lane5')]
               + [l.replace('T=1', 'T=4') for l in CHANGE],
+    # EMU: lane1 and lane2 on toolhead 0, T2 is lane3 on toolhead 1
+    'u1-afc-emu': [loaded('lane1'), loaded('lane3')]
+                  + [l.replace('T=1', 'T=2') for l in CHANGE],
     'u1-happy-hare': [],
     # One MMU on head 1: T1 and T5 are two of its gates
     'u1-emu': [loaded('gate0')] + CHANGE,
@@ -336,6 +341,9 @@ class Tester(object):
             cfg.append(HEADS % ((i,) + (i,) * 5))
         for i in range(4):
             cfg.append(PICK % ('PICK_EXTRUDER%s' % (i or '',), i or ''))
+        if layout == 'u1-afc-emu':
+            cfg += [STEPPER % ('AFC_stepper lane%d' % (i + 1,), i, i, i)
+                    for i in range(5)]
         if layout == 'u1-afc':
             cfg += ['[AFC_hub Turtle_%d]\nswitch_pin: PA0' % (i,) for i in (1, 2)]
             cfg += [STEPPER % ('AFC_stepper lane%d' % (i + 1,), i, i, i)
@@ -537,7 +545,8 @@ def main():
             mcus = ['addon']
             if layout in ('u1-steppers', 'u1-native-plus-stepper'):
                 mcus.append('mmu')
-            mode = 'parallel' if layout in ('u1-afc', 'u1-emu') else None
+            mode = 'parallel' if layout in ('u1-afc', 'u1-afc-emu',
+                                            'u1-emu') else None
             t.run(layout, t.prepare(layout, mode),
                   BEGIN + MATERIALS + lines + END, mcus)
             if layout == 'u1-emu':

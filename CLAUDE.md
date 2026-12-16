@@ -190,9 +190,18 @@ parked, and its runout monitoring is off during that time.
 * A framework syncs its lane motor when it is told "loaded". So
   `_push_into_head` tells it **before** `load_gcode`, and
   `_follows_extruder()` says if we still have to move the lane.
-* AFC `load_to_hub` (default on): a lane rests 65 mm before the hub, not in its
-  lane. AFC's `dist_hub` is the way to this place, not to the hub sensor. Distances go through `rest_offset` / `_staged_point()`, and AFC's
-  `loaded_to_hub` has to be right after every move of ours (`note_parked`).
+* AFC `load_to_hub` (default on): a lane rests `hub_clear_move_dis` (65 mm by
+  default) before the hub, not in its lane. AFC's `dist_hub` is the way to this
+  place, not to the hub sensor. Distances go through `rest_offset` /
+  `_staged_point()`, and AFC's `loaded_to_hub` has to be right after every
+  move of ours (`note_parked`).
+* AFC virtual hub (EMU, `switch_pin: virtual`): the hub state is "any load
+  switch of its lanes". Lanes rest `hub_clear_move_dis` behind their own load
+  switch (`raw_load_state`), and park there (`park_sensor`). No staging in
+  `framework` mode (`may_stage`): a lane past its switch blocks AFC's tool
+  change. `hub: direct`: a lane parks on its load switch.
+* AFC's `drip_move` reads a print time before it swaps the kinematics, so
+  `do_homing_move` and `_move` of an AFC lane wait for our operation first.
 * Happy Hare watches the sensors of **all** gates during a print. Every
   operation that moves a lane mutes them (`note_moving`), from
   `LaneOp.begin_lane` to half a second after its end.

@@ -8,7 +8,7 @@ add Klipper Parallel.
 
 | | Written for | Tested |
 |---|---|---|
-| AFC | `main`, December 2026 | the real AFC code in a simulated printer |
+| AFC | `main`, December 2026 | unit tests with a stand-in for AFC. The real AFC code was loaded once by hand in Klipper batch mode, with no lane moves and no automated test |
 | Happy Hare | version 4 (4.2.0). Version 3 may work | the real 4.2.0 code in a simulated printer, with an EMU |
 
 Neither has run together with Klipper Parallel on a real printer yet.
@@ -71,11 +71,15 @@ See
 Nothing else has to be changed. Lane numbers have to be different in every
 unit: the second Box Turtle has `lane5` to `lane8`.
 
-**`load_to_hub`:** AFC moves every new filament to 65 mm before the hub and
-leaves it there (`load_to_hub: True`, the default). Klipper Parallel starts from
-there and never pushes a lane into a hub that another lane uses. It also means
-that `tool_changes: framework` has only these few centimeters left to
-save. The big gain needs `tool_changes: parallel`.
+**`load_to_hub`:** AFC moves every new filament up to `hub_clear_move_dis`
+(65 mm by default) before the hub and leaves it there (`load_to_hub: True`,
+the default). Klipper Parallel starts from there and never pushes a lane into
+a hub that another lane uses. It also means that `tool_changes: framework`
+has only these few centimeters left to save. AFC's unload of the old lane is
+never faster in this mode: that filament is in the toolhead that prints. The
+big gain needs `tool_changes: parallel`.
+
+An EMU has a virtual hub, see [AFC with an EMU](#afc-with-an-emu-virtual-hub).
 
 ### 3. Klipper Parallel files
 
@@ -89,6 +93,7 @@ head: extruder1                                # the toolhead of this unit
 tools: 4                                       # the same T number as in AFC
 driver: afc
 afc_lane: lane5                                # [AFC_stepper lane5]
+gate_sensor: attr:AFC_stepper lane5:prep_state # AFC's prep sensor
 staged_sensor: attr:AFC_hub Turtle_2:state     # [AFC_hub Turtle_2]
 staged_distance: 200                           # dist_hub + 65 + some reserve
 staged_offset: -30                             # stop BEFORE the shared hub
@@ -98,9 +103,36 @@ load_distance: 1755                            # afc_bowden_length + 30
 `staged_offset` has to be negative. All lanes of a unit go through one hub,
 and a filament waiting in it would block the others.
 
+`gate_sensor` reports a lane that was pulled back too far. Without `accel`
+a lane uses AFC's `long_moves_accel`.
+
 Lane with its own tube to the toolhead (`hub: direct`): leave out
 `staged_sensor`, set `staged_offset: 0` and let it wait a bit before the
-toolhead.
+toolhead. When it is parked, it stops on its load switch, where AFC expects
+it.
+
+### AFC with an EMU (virtual hub)
+
+An EMU has no hub sensor. Its `[AFC_hub]` has `switch_pin: virtual`: the hub
+counts as "full" while the load switch of **any** lane is pressed. So:
+
+* Use `lanes/u1-afc-emu.cfg`. It has 5 lanes: `lane1` and `lane2` on
+  toolhead 0, `lane3` to `lane5` on toolheads 1 to 3.
+* Every lane uses its own load switch, never the hub:
+
+  ```ini
+  staged_sensor: attr:AFC_stepper lane1:raw_load_state
+  gate_sensor: attr:AFC_stepper lane1:prep_state
+  ```
+
+  An `attr:AFC_hub` sensor on a virtual hub is replaced by the lane's load
+  switch, with a message at the start.
+* Set `tool_changes: parallel`. With `framework` nothing is staged on a
+  virtual hub: a filament past its load switch makes the hub "full", and
+  AFC's next tool change stops with "hub not clear".
+* A lane is parked like AFC does it: `hub_clear_move_dis` (5 mm on the EMU)
+  behind its load switch.
+* Without `accel` the lanes use AFC's `long_moves_accel` (120 on the EMU).
 
 ### One AFC unit, single spools on the others
 
@@ -158,6 +190,24 @@ spool.
   by itself.
 * Use either `PARALLEL_TOOL_CHANGE` or AFC's `T` commands in one print, not
   both.
+* AFC moves of a lane (`AFC_STEPPER_HOME`, lane commands) wait until a
+  background move of that lane has ended.
+
+### What AFC no longer does with `tool_changes: parallel`
+
+AFC's `CHANGE_TOOL` is not used then. What it did and what does it now:
+
+| AFC | Now |
+|---|---|
+| unload and load of the lane | Klipper Parallel, in the background on a parked toolhead |
+| `POOP`, `KICK`, `WIPE` | the purge of Klipper Parallel (`variable_purge` in `user/variables.cfg`), or your macros in `user/hooks.cfg` |
+| tip forming or cut (`AFC_CUT`) | `_PARALLEL_USER_TIP` in `user/hooks.cfg`. Call `AFC_CUT` there |
+| park the toolhead | the U1 toolhead swap |
+| temperatures of the next and the old toolhead | `[parallel_material]` and the temperatures of the slicer |
+| its prompts after an error | Klipper Parallel pauses the print with a message |
+
+AFC still knows which lane is loaded in which toolhead, syncs the lane
+motors, and loads, ejects and calibrates the lanes when you ask it.
 
 ## Happy Hare (experimental)
 

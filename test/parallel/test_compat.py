@@ -21,6 +21,7 @@ from test_parallel import FAST, HEAD_FAST
 
 REF = 300.          # position of the hub / gate sensor
 TOOLHEAD = 600.
+SWITCH = 5.         # load switch of a lane: AFC_EMU rests 5 mm behind it
 
 def build_framework(driver, setup, names, lane_opts=None, mgr_opts=None):
     """Two heads.  names: [(lane, head, tools, state)], every lane leases
@@ -34,7 +35,11 @@ def build_framework(driver, setup, names, lane_opts=None, mgr_opts=None):
         o['lease_stepper'] = 'drv %s' % (name,)
         if driver == 'happy_hare':
             o['hh_gate'] = str(i)
-        o.update(lane_opts or {})
+        for k, v in (lane_opts or {}).items():
+            if v is None:
+                o.pop(k, None)      # not set in the config
+            else:
+                o[k] = v
         if name == 'spool':     # a head without MMU
             o['driver'] = 'lease'
         lanes.append((name, head, tools, state, o))
@@ -67,10 +72,14 @@ class FakeHub(object):
         self.lanes = {}
         self.virtual = virtual
         self.afc_bowden_length = TOOLHEAD - REF - 20.
+        self.hub_clear_move_dis = 5. if virtual else 65.
     def is_virtual_pin(self):
         return self.virtual
     @property
     def state(self):
+        # AFC_hub.state: a virtual hub is "any load switch of its lanes"
+        if self.virtual:
+            return any(o.raw_load_state for o in self.lanes.values())
         path = self.printer.path
         return any(path.tip(n) + o.framework_moved >= REF
                    for n, o in self.lanes.items())
@@ -101,6 +110,10 @@ class FakeAfcLane(object):
         self.hub_obj = hub
         self.direct = direct
         self.dist_hub = TOOLHEAD - 20. if direct else REF
+        # hub: direct: the filament rests on its load switch
+        self.load_switch = -SWITCH if direct else SWITCH
+        self.long_moves_accel = 400.
+        self.moves = []
         self.tool_loaded = False
         self.loaded_to_hub = False
         self.prep_state = True
@@ -111,6 +124,20 @@ class FakeAfcLane(object):
         hub.lanes[name] = self
     def tip(self):
         return self.printer.path.tip(self.name) + self.framework_moved
+    @property
+    def raw_load_state(self):
+        return self.tip() >= self.load_switch
+    # AFC_stepper: both read a print time before they swap the kinematics
+    def do_homing_move(self, movepos, speed, accel, endstop_spec,
+                       triggered=True, check_trigger=True,
+                       assist_active=True):
+        self.moves.append(('home', self._busy()))
+        return True, 0.
+    def _move(self, distance, speed, accel, assist_active=False,
+              sync=True):
+        self.moves.append(('move', self._busy()))
+    def _busy(self):
+        return self.printer.mgr.lanes[self.name].is_busy()
     def is_direct_hub(self):
         return self.direct
     def do_enable(self, enable):
@@ -501,6 +528,158 @@ class AfcTest(unittest.TestCase):
         sim.run(printer, unload)
         self.assertEqual(mgr.lanes['l2'].state, pl.LANE_PARKED)
         self.assertIsNone(mgr.heads['extruder1'].loaded_lane)
+    # Virtual hub (AFC EMU): the hub is "any load switch of the unit"
+    def test_no_framework_staging_on_a_virtual_hub(self):
+        # A staged lane would press its load switch: AFC's unload of the
+        # other lane and its next load would stop with "hub not clear"
+        printer, mgr, path, fw = self.build(
+            virtual=True, lane_opts={'staged_distance': '100'})
+        def main(p):
+            op = mgr.stage_lane(mgr.lanes['l0'])
+            op.wait()
+            self.assertIsNone(op.error)
+        sim.run(printer, main)
+        self.assertEqual(path.tip('l0'), 0.)
+        self.assertEqual(mgr.lanes['l0'].state, pl.LANE_PARKED)
+        self.assertFalse(fw['hub'].state)
+    def park_by_switch(self, rest, **kw):
+        """Stage blind, then park: it has to end where AFC parks"""
+        printer, mgr, path, fw = self.build(
+            lane_opts={'staged_distance': '100', 'stage_only': '0',
+                       'speed': '100', 'accel': '1000'}, **kw)
+        lane = mgr.lanes['l0']
+        path.lanes['l0']['tip0'] = rest     # not where AFC left it
+        def main(p):
+            sim.sleep(p, 0.5)
+            op = mgr.stage_lane(lane)
+            op.wait()
+            self.assertIsNone(op.error)
+            self.assertAlmostEqual(path.tip('l0'), rest + 100., delta=1.)
+            self.assertTrue(fw['l0'].raw_load_state)
+            op = mgr.start_op(lane, 'park', mgr._proc_park, lane)
+            op.wait()
+            self.assertIsNone(op.error)
+        sim.run(printer, main)
+        self.assertEqual(lane.state, pl.LANE_PARKED)
+        return path.tip('l0'), fw
+    def test_park_behind_the_load_switch(self):
+        for rest in (0., -20., 20.):
+            tip, fw = self.park_by_switch(rest, virtual=True)
+            # hub_clear_move_dis behind the switch, like AFC_EMU
+            self.assertAlmostEqual(tip, SWITCH - 5., delta=1.5)
+            self.assertFalse(fw['hub'].state)
+            self.assertTrue(fw['l0'].loaded_to_hub)
+    def test_park_on_the_load_switch_of_a_direct_hub(self):
+        # AFC needs load_state: the filament has to stay on the switch
+        for rest in (0., -3., 20.):
+            tip, fw = self.park_by_switch(rest, direct=True)
+            self.assertAlmostEqual(tip, -SWITCH + 5., delta=1.5)
+            self.assertTrue(fw['l0'].raw_load_state)
+    def test_park_from_the_toolhead_on_a_virtual_hub(self):
+        lanes = [('l0', 'extruder', [0], 'loaded'),
+                 ('l1', 'extruder1', [1], 'parked'),
+                 ('l2', 'extruder1', [2], 'parked')]
+        printer, mgr, path, fw = self.build(
+            virtual=True, lanes=lanes,
+            lane_opts={'stage_only': '0', 'staged_distance': '100',
+                       'load_distance': '500'})
+        fw['l0'].tool_loaded = True
+        fw['l0'].load_switch = -1000.   # in another unit
+        path.lanes['l1']['tip0'] = -15.
+        def main(p):
+            sim.sleep(p, 2.5)
+            for t in (1, 2):
+                op = mgr.prepare(t)
+                op.wait()
+                self.assertIsNone(op.error)
+                sim.sleep(p, 2.)
+        sim.run(printer, main)
+        self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'l2')
+        self.assertAlmostEqual(path.tip('l1'), SWITCH - 5., delta=1.5)
+        self.assertTrue(fw['l1'].loaded_to_hub)
+    def test_hub_sensor_of_a_virtual_hub(self):
+        # The hub of the Box Turtle example on an EMU: every lane uses its
+        # own load switch instead, and the user is told
+        printer, mgr, path, fw = self.build(
+            virtual=True, lane_opts=dict(self.HUB_SENSOR, stage_only='0'))
+        lane = mgr.lanes['l1']
+        self.assertEqual(lane.staged_sensor.name,
+                         'attr:AFC_stepper l1:raw_load_state')
+        self.assertEqual(lane.staged_offset, 0.)
+        self.assertTrue(any('virtual hub' in m
+                            for m in printer.lookup_object('gcode').responses))
+        def main(p):
+            sim.sleep(p, 0.5)
+            op = mgr.stage_lane(lane)
+            op.wait()
+            self.assertIsNone(op.error)
+            self.assertAlmostEqual(path.tip('l1'), SWITCH, delta=2.)
+            op = mgr.start_op(lane, 'park', mgr._proc_park, lane)
+            op.wait()
+            self.assertIsNone(op.error)
+        sim.run(printer, main)
+        self.assertAlmostEqual(path.tip('l1'), SWITCH - 5., delta=1.5)
+    def test_credit_from_the_load_switch(self):
+        # AFC homes to the load switch, then feeds: only the travel past
+        # the switch counts, wherever the lane rested
+        printer, mgr, path, fw = self.build(
+            virtual=True, lane_opts={'staged_distance': '100',
+                                     'stage_only': '0', 'speed': '100',
+                                     'accel': '1000'})
+        lane = mgr.lanes['l0']
+        path.lanes['l0']['tip0'] = -20.
+        def main(p):
+            sim.sleep(p, 0.5)
+            op = mgr.stage_lane(lane)
+            op.wait()
+            self.assertIsNone(op.error)
+        sim.run(printer, main)
+        self.assertAlmostEqual(lane.ref_travel, 80. - SWITCH, delta=2.)
+    def test_accel_of_the_lane(self):
+        printer, mgr, path, fw = self.build(lane_opts={'accel': None})
+        self.assertEqual(mgr.lanes['l0'].accel, 400.)
+        self.assertEqual(mgr.lanes['l0'].motor.accel, 400.)
+        printer, mgr, path, fw = self.build()
+        self.assertEqual(mgr.lanes['l0'].accel, 30000.)
+    def test_afc_moves_wait_for_us(self):
+        # AFC_stepper.drip_move reads the print time before it swaps the
+        # kinematics: its moves and homing must wait before they start
+        printer, mgr, path, fw = self.build(
+            lane_opts={'speed': '100', 'accel': '1000'})
+        def main(p):
+            op = mgr.stage_lane(mgr.lanes['l0'])
+            sim.sleep(p, 1.)
+            self.assertFalse(op.done)
+            fw['l0'].do_homing_move(10., 50., 400., 'load')
+            self.assertTrue(op.done)
+            op = mgr.start_op(mgr.lanes['l0'], 'park', mgr._proc_park,
+                              mgr.lanes['l0'])
+            sim.sleep(p, 0.5)
+            self.assertFalse(op.done)
+            fw['l0']._move(-10., 50., 400.)
+            self.assertTrue(op.done)
+        sim.run(printer, main)
+        self.assertEqual(fw['l0'].moves, [('home', False), ('move', False)])
+    def test_infinite_runout_is_busy(self):
+        printer, mgr, path, fw = self.build()
+        lane = mgr.lanes['l0']
+        self.assertTrue(lane.compat.is_free(lane))
+        fw['l0'].status = AfcStatus('Infinite Runout')
+        self.assertFalse(lane.compat.is_free(lane))
+    def test_call_once(self):
+        # A TypeError inside AFC must not call it a second time
+        printer, mgr, path, fw = self.build()
+        compat = mgr.lanes['l0'].compat
+        calls = []
+        def with_gcmd(*, gcmd):
+            calls.append(gcmd)
+            raise TypeError("inside AFC")
+        def old(a):
+            calls.append(a)
+        with self.assertRaisesRegex(TypeError, 'inside AFC'):
+            compat._call(with_gcmd, gcmd='G')
+        compat._call(old, 1, gcmd='G')
+        self.assertEqual(calls, ['G', 1])
 
 ######################################################################
 # Happy Hare

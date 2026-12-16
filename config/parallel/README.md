@@ -24,6 +24,7 @@ a pencil.
 | `lanes/u1-steppers.cfg` | Own lane motors, two per toolhead |
 | `lanes/u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per toolhead |
 | `lanes/u1-afc.cfg` | AFC-Klipper-Add-On (Box Turtle and others) |
+| `lanes/u1-afc-emu.cfg` | AFC with an EMU (virtual hub): 5 lanes, two on toolhead 0, one on each other toolhead |
 | `lanes/u1-happy-hare.cfg` | Happy Hare, one gear motor per gate (experimental) |
 | `lanes/u1-emu.cfg` | One MMU with Happy Hare (EMU) on toolhead 1, one spool on each other toolhead (experimental) |
 

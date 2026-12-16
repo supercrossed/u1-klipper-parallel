@@ -924,6 +924,7 @@ class StepperLease(object):
     framework hooks in parallel_compat wait for us before the framework
     starts.  Not every owner swaps the kinematics before it reads a print
     time (AFC's drip_move reads it first), so the wait has to be short.
+    For AFC, parallel_compat also makes do_homing_move and _move wait.
     """
     def __init__(self, pm, stepper, name=None):
         self.pm = pm

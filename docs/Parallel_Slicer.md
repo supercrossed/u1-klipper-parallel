@@ -355,6 +355,7 @@ Which toolhead prints which T number is in your lane layout (`tools:`):
 | `u1-steppers.cfg`, `u1-native-plus-stepper.cfg` | 8 | T0, T4 | T1, T5 | T2, T6 | T3, T7 |
 | `u1-emu.cfg` | 7 | T0 | T1, T4, T5, T6 | T2 | T3 |
 | `u1-afc.cfg` | 8 | T0 to T3 | T4 to T7 | | |
+| `u1-afc-emu.cfg` | 5 | T0, T1 | T2 | T3 | T4 |
 | `u1-afc.cfg`, [one unit and spools](Parallel_AFC_HappyHare.md#one-afc-unit-single-spools-on-the-others) | 7 | T0 to T3 | T4 | T5 | T6 |
 | `u1-happy-hare.cfg` | 4 | T0 to T3 | | | |
 

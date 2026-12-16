@@ -18,6 +18,7 @@ Find your hardware here. The row has every choice you make in this guide.
 | **Happy Hare MMU (EMU) on one toolhead, single spools on the others** | without AFC | `u1-emu.cfg` | `parallel` | set A, `--replace-t` |
 | Happy Hare MMUs on several toolheads | without AFC | `u1-emu.cfg`, [more lanes](Parallel_AFC_HappyHare.md#mmus-on-several-toolheads) | `parallel` | set A, `--replace-t` |
 | AFC units (Box Turtle) on two or more toolheads | with AFC | `u1-afc.cfg` | `parallel` | set A, `--replace-t` |
+| AFC with an EMU (virtual hub) | with AFC | `u1-afc-emu.cfg` | `parallel` | set A, `--replace-t` |
 | AFC unit on one toolhead, single spools on the others | with AFC | `u1-afc.cfg`, [changed for one unit](Parallel_AFC_HappyHare.md#one-afc-unit-single-spools-on-the-others) | `parallel` | set A, `--replace-t` |
 | Own lane motors | without AFC | `u1-steppers.cfg` | not used | set A, `--replace-t` |
 | U1 feeders plus one lane motor per toolhead | without AFC | `u1-native-plus-stepper.cfg` | not used | set A, `--replace-t` |

@@ -33,8 +33,9 @@
 # After the credit is consumed the lane is marked parked again from our
 # point of view and the framework owns it (it will mark it loaded).
 
-import logging, re
+import inspect, logging, re
 from . import parallel_lanes as pl
+from . import parallel_sensor
 from .parallel_material import normalize
 
 MIN_REMAINING = 5.   # never ask a framework to move less than this
@@ -323,6 +324,14 @@ class FrameworkCompat(object):
     def rest_offset(self, lane):
         """The lane waits this much closer than at its rest position."""
         return 0.
+    def may_stage(self, lane):
+        """False: a staged lane would be in the framework's way."""
+        return True
+    def park_sensor(self, lane):
+        """(sensor, distance) for a lane without staged_sensor: park until
+        the sensor clears, then move 'distance' further.  None: park by
+        distance."""
+        return None
 
 ######################################################################
 # AFC-Klipper-Add-On
@@ -330,7 +339,20 @@ class FrameworkCompat(object):
 
 # AFCLaneState values (text) that mean "AFC is moving this lane"
 AFC_BUSY_STATES = ('Tool Loading', 'Tool Unloading', 'HUB Loading',
-                   'Ejecting', 'Calibrating')
+                   'Ejecting', 'Calibrating', 'Infinite Runout')
+# Entry points of an AFC lane stepper that read a print time before they
+# swap the kinematics (drip_move of the homing): wait for us before them
+AFC_MOVE_METHODS = ('do_homing_move', '_move')
+AFC_HUB_CLEAR = 65.     # AFC's default hub_clear_move_dis
+AFC_DIRECT_REST = 5.    # hub: direct: rest this far past the load switch
+
+def _accepts_gcmd(fn):
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return 'gcmd' in params or any(
+        p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 class AfcCompat(FrameworkCompat):
     name = 'afc'
@@ -341,23 +363,47 @@ class AfcCompat(FrameworkCompat):
         self.afc = None
         self.wrapped_units = set()
         self.todo = []
+        # The load switch of every lane (AFC: raw_load_state)
+        self.load_switches = {}
         for lane in mgr.lanes.values():
             if lane.driver == 'afc':
                 afc_name = lane.driver_opts['afc_lane']
                 self.lanes[afc_name] = lane
                 lane.compat = self
+                full_name = self._afc_lane_name(afc_name)
+                if full_name is not None:
+                    self.load_switches[afc_name] = self._load_switch(
+                        full_name)
         if not self.lanes:
             return
         self.printer.register_event_handler("klippy:ready", self._ready)
-    def _lookup_afc_lane(self, name):
+    def _afc_lane_name(self, name):
         for prefix in ('AFC_stepper', 'AFC_lane'):
-            obj = self.printer.lookup_object('%s %s' % (prefix, name), None)
-            if obj is not None:
-                return obj
+            full_name = '%s %s' % (prefix, name)
+            if self.printer.lookup_object(full_name, None) is not None:
+                return full_name
         return None
+    def _lookup_afc_lane(self, name):
+        full_name = self._afc_lane_name(name)
+        if full_name is None:
+            return None
+        return self.printer.lookup_object(full_name)
+    def _load_switch(self, full_name):
+        # Called at klippy:connect: the sensor reads it from klippy:ready on.
+        # The same object as a staged_sensor with this text.
+        ref = 'attr:%s:raw_load_state' % (full_name,)
+        cache = getattr(self.printer, '_parallel_sensors', None)
+        if cache is None:
+            cache = self.printer._parallel_sensors = {}
+        sensor = cache.get(ref)
+        if sensor is None:
+            sensor = cache[ref] = parallel_sensor.AttrSensor(
+                self.printer, ref, full_name, 'raw_load_state')
+        return sensor
     def _ready(self):
         self.afc = self.printer.lookup_object('AFC', None)
         self._wrap_load_sequence()
+        no_stage = []
         for afc_name, lane in self.lanes.items():
             obj = self._lookup_afc_lane(afc_name)
             if obj is None:
@@ -366,6 +412,11 @@ class AfcCompat(FrameworkCompat):
                 continue
             lane.afc_obj = obj
             self._protect_lane(lane, obj)
+            self._take_accel(lane, obj)
+            if self._virtual_hub(obj) is not None:
+                self._check_virtual_hub(lane, afc_name)
+                if not self.may_stage(lane):
+                    no_stage.append(lane.name)
             unit = getattr(obj, 'unit_obj', None)
             if unit is None or id(unit) in self.wrapped_units:
                 continue
@@ -374,7 +425,37 @@ class AfcCompat(FrameworkCompat):
                                 " load_then_home - staging credit disabled")
                 continue
             self._wrap_unit(unit)
+        if no_stage:
+            logging.info("parallel_compat: no staging for %s: they share a"
+                         " virtual AFC hub", ", ".join(no_stage))
         self._start_mirror()
+    def _take_accel(self, lane, obj):
+        # No accel in [parallel_lane]: the one AFC uses for the lane
+        accel = getattr(obj, 'long_moves_accel', None)
+        if lane.accel_config is not None or \
+           not isinstance(accel, (int, float)) or accel <= 0.:
+            return
+        lane.accel = float(accel)
+        if lane.motor is not None and hasattr(lane.motor, 'accel'):
+            lane.motor.accel = lane.accel
+    def _check_virtual_hub(self, lane, afc_name):
+        # The state of a virtual hub is "any load switch of the unit": it
+        # can not tell where this lane is.  Use its own load switch.
+        ref = lane.staged_sensor_ref or ''
+        if 'AFC_hub' not in ref:
+            return
+        switch = self.load_switches.get(afc_name)
+        if switch is None:
+            return
+        lane.staged_sensor = switch
+        # The offset was for a hub that several lanes share
+        lane.staged_offset = max(0., lane.staged_offset)
+        msg = ("parallel: lane %s: '%s' is a virtual hub. Its own load"
+               " switch is used instead, with staged_offset %.0f. Write"
+               " staged_sensor: %s" % (lane.name, ref, lane.staged_offset,
+                                       switch.name))
+        logging.warning("parallel_compat: %s", msg)
+        self.mgr.gcode.respond_info(msg)
     def _wrap_load_sequence(self):
         # Wait for a running staging operation BEFORE AFC looks at the lane
         orig = getattr(self.afc, 'load_sequence', None)
@@ -405,6 +486,26 @@ class AfcCompat(FrameworkCompat):
                     return
                 return orig_unsync(*args, **kwargs)
             obj.unsync_to_extruder = unsync_to_extruder
+        # A move or homing of AFC (AFC_STEPPER_HOME, lane commands, paths
+        # that load_sequence does not cover) waits for our operation
+        # BEFORE AFC reads a print time.  Its drip_move reads it before it
+        # swaps the kinematics: a wait at our lease guard would leave the
+        # move in the past.
+        targets = [obj]
+        stepper = getattr(obj, 'drive_stepper', None)
+        if stepper is not None and stepper is not obj:
+            targets.append(stepper)
+        for target in targets:
+            for name in AFC_MOVE_METHODS:
+                orig = getattr(target, name, None)
+                if orig is not None:
+                    setattr(target, name, self._waiting(lane, orig))
+    def _waiting(self, lane, orig):
+        compat = self
+        def method(*args, **kwargs):
+            compat._wait_lane(lane)
+            return orig(*args, **kwargs)
+        return method
     def _wrap_unit(self, unit):
         compat = self
         orig_load = unit.load_then_home
@@ -467,15 +568,57 @@ class AfcCompat(FrameworkCompat):
            getattr(hub, 'is_virtual_pin', bool)():
             return None
         return hub
+    def _virtual_hub(self, obj):
+        """The hub that is only "any load switch of the unit" (EMU)"""
+        hub = getattr(obj, 'hub_obj', None)
+        if hub is None or self._is_direct(obj) or \
+           not getattr(hub, 'is_virtual_pin', bool)():
+            return None
+        return hub
+    def _own_switch(self, lane):
+        """The lane's load switch, if it is its staged sensor"""
+        switch = self.load_switches.get(lane.driver_opts['afc_lane'])
+        if switch is not None and lane.staged_sensor is switch:
+            return switch
+        return None
+    # On a virtual hub an idle lane rests hub_clear_move_dis behind its
+    # load switch (AFC_EMU.prep_post_load), and loaded_to_hub means "ready"
+    def may_stage(self, lane):
+        # A filament past its load switch holds the virtual hub: AFC's
+        # unload of the other lane and its next load stop with "hub not
+        # clear".  Only staging for AFC's own tool changes is off.
+        obj = getattr(lane, 'afc_obj', None)
+        return not (lane.stage_only and obj is not None
+                    and self._virtual_hub(obj) is not None)
+    def park_sensor(self, lane):
+        # Virtual hub: AFC parks hub_clear_move_dis behind the load switch.
+        # hub: direct: the filament rests on the load switch (AFC needs
+        # load_state): back until it clears, then a bit forward again.
+        obj = getattr(lane, 'afc_obj', None)
+        switch = self.load_switches.get(lane.driver_opts['afc_lane'])
+        if obj is None or switch is None:
+            return None
+        if self._is_direct(obj):
+            return switch, -AFC_DIRECT_REST
+        hub = self._virtual_hub(obj)
+        if hub is None:
+            return None
+        return switch, getattr(hub, 'hub_clear_move_dis', AFC_HUB_CLEAR)
     def sensor_distance(self, lane):
         obj = getattr(lane, 'afc_obj', None)
-        if obj is None or self._real_hub(obj) is None or \
+        if obj is None:
+            return None
+        hub = self._virtual_hub(obj)
+        if hub is not None and self._own_switch(lane) is not None:
+            return getattr(hub, 'hub_clear_move_dis', AFC_HUB_CLEAR)
+        if self._real_hub(obj) is None or \
            'AFC_hub' not in (lane.staged_sensor_ref or ''):
             return None
         dist = getattr(obj, 'dist_hub', None)
         if dist is None:
             return None
-        return dist + getattr(obj.hub_obj, 'hub_clear_move_dis', 65.)
+        return dist + getattr(obj.hub_obj, 'hub_clear_move_dis',
+                              AFC_HUB_CLEAR)
     def rest_offset(self, lane):
         obj = getattr(lane, 'afc_obj', None)
         if obj is None or not getattr(obj, 'loaded_to_hub', False):
@@ -485,8 +628,13 @@ class AfcCompat(FrameworkCompat):
         return max(0., getattr(obj, 'dist_hub', None) or 0.)
     def note_parked(self, lane, from_loaded):
         obj = getattr(lane, 'afc_obj', None)
-        if obj is not None and self._real_hub(obj) is not None:
+        if obj is None:
+            return
+        if self._real_hub(obj) is not None:
             obj.loaded_to_hub = not from_loaded and lane.rest_offset > 0.
+        elif self._virtual_hub(obj) is not None:
+            # Behind its load switch, as after AFC's own prep
+            obj.loaded_to_hub = True
     def track_reference(self, lane):
         obj = getattr(lane, 'afc_obj', None)
         if obj is None:
@@ -496,9 +644,15 @@ class AfcCompat(FrameworkCompat):
             read = _always
         elif hub is None or not hasattr(hub, 'state'):
             return None
-        elif getattr(hub, 'is_virtual_pin', bool)():
-            # The lane's own load sensor is the "hub"
-            read = _always
+        elif self._virtual_hub(obj) is not None:
+            # The "hub" is the lane's own load switch.  AFC homes to it,
+            # then feeds from there: only the travel past it counts, so a
+            # lane that rested elsewhere gets no wrong credit.
+            if not hasattr(obj, 'raw_load_state'):
+                return None
+            if obj.raw_load_state:
+                return None     # where it is can not be told
+            read = lambda: bool(obj.raw_load_state)
         else:
             if hub.state and not getattr(obj, 'loaded_to_hub', False):
                 # Another lane's filament holds the hub sensor
@@ -552,7 +706,8 @@ class AfcCompat(FrameworkCompat):
     # of the extruder that is printing.
     def note_loaded(self, lane):
         obj = getattr(lane, 'afc_obj', None)
-        if obj is not None and self._real_hub(obj) is not None:
+        if obj is not None and (self._real_hub(obj) is not None or
+                                self._virtual_hub(obj) is not None):
             obj.loaded_to_hub = True
         self._queue_bookkeeping(lane, True)
     def note_unloaded(self, lane):
@@ -584,10 +739,12 @@ class AfcCompat(FrameworkCompat):
             logging.exception("parallel_compat: AFC bookkeeping for %s"
                               " failed", getattr(obj, 'name', '?'))
     def _call(self, fn, *args, gcmd="sub_command"):
-        try:
+        # AFC versions without gcmd argument.  Chosen from the signature:
+        # a TypeError inside fn must not call it a second time.
+        if _accepts_gcmd(fn):
             fn(*args, gcmd=gcmd)
-        except TypeError:
-            fn(*args)       # AFC versions without gcmd argument
+        else:
+            fn(*args)
     def is_synced(self, lane):
         obj = getattr(lane, 'afc_obj', None)
         # AFC_lane keeps its stepper in drive_stepper
