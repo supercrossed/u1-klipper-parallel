@@ -104,6 +104,19 @@ jobs:
       contents: write
     steps:
     - uses: actions/checkout@v4
+    # The release notes are the text of the release. Before the tag, rename
+    # the heading "Next version (unreleased)" to "New in <tag>".
+    - name: Check the release notes
+      run: |
+        notes=docs/Parallel_Release_Notes.md
+        if grep -qi 'unreleased' "$notes"; then
+          echo "$notes still has an unreleased part"
+          exit 1
+        fi
+        if ! grep -qF "$GITHUB_REF_NAME" "$notes"; then
+          echo "$notes does not name $GITHUB_REF_NAME"
+          exit 1
+        fi
     - uses: actions/download-artifact@v4
       with:
         # Not the .dockerbuild records, they can not be downloaded

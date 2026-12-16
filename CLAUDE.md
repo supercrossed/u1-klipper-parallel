@@ -84,7 +84,7 @@ reaches it. Klipper Parallel follows that rule directly.
 | `scripts/install_parallel.sh` | links the modules into a normal Klipper installation |
 | `scripts/u1/build_extended_mod.sh` | generates `overlays/mods/supercrossed/` for the extended firmware (additive files only, no patches) |
 | `scripts/u1/install_over_ssh.sh` | dev install onto a U1 running the extended firmware |
-| `.github/workflows/u1-firmware.yaml` | builds two flashable U1 images (with and without AFC). A tag `v*` publishes them as a pre-release |
+| `.github/workflows/u1-firmware.yaml` | builds two flashable U1 images (with and without AFC). A tag `v*` publishes them as a pre-release with `docs/Parallel_Release_Notes.md` as text. Before the tag, rename "Next version (unreleased)" there to "New in v...", or the release job stops |
 | `.github/workflows/parallel-tests.yaml` | all tests, also in an unmodified current Klipper |
 | `docs/Parallel_*.md` | user documentation |
 | `test/parallel/` | tests (see below) |

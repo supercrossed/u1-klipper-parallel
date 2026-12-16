@@ -15,11 +15,11 @@ Step 1 works on every Klipper printer, the rest is written for the U1.
    with current Klipper `backend=motion_queuing`.
 3. U1: `PARALLEL_STATUS` lists four toolheads and your lanes.
 4. U1, over SSH:
-   `grep -n vref_sw_pin /home/lava/printer_data/config/printer*.cfg`.
-   This checks `printer.cfg` and `printer_v2.cfg` (newer mainboard). Every
-   line it finds has to start with `#`. Otherwise the U1 switches off the
-   extruder motor of a parked toolhead, and a preload can not move it.
-   Report it as an issue.
+   `grep -n '^[[:space:]]*vref_sw_pin' /home/lava/printer_data/config/printer*.cfg`.
+   This checks `printer.cfg` and `printer_v2.cfg` (newer mainboard). It
+   shows only lines that are not commented out, so it has to print nothing.
+   If it prints a line, the U1 switches off the extruder motor of a parked
+   toolhead, and a preload can not move it. Report it as an issue.
 5. Print a normal file with one colour. It prints as before.
 
 ## 2. One motor during a print

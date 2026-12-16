@@ -49,7 +49,8 @@ There are two images:
 
 The images are based on Extended Firmware `v2.1.2-paxx12-25` (stock firmware
 2.1.2). U1s with the newer mainboard (`gd32h757`, Klipper config
-`printer_v2.cfg`) need this version or newer. The images up to v0.1.2-alpha
+`printer_v2.cfg`) need this version, or a newer release that is still based
+on stock 2.1.2. The images up to v0.1.2-alpha
 are older: Klipper does not start on these printers. Stock firmware 2.2.0 is
 not supported yet.
 
@@ -106,7 +107,8 @@ Parallel.
 already running, `scripts/u1/install_over_ssh.sh <printer-ip>` copies the
 files and restarts Klipper and Moonraker. The next firmware update removes
 them again. With the newer mainboard (`printer_v2.cfg`) the Extended Firmware
-has to be `v2.1.2-paxx12-25` or newer.
+has to be `v2.1.2-paxx12-25`, or a newer release that is still based on
+stock 2.1.2 (not 2.2.0).
 
 ## 3. Copy the config folder
 
