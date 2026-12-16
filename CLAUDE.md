@@ -322,7 +322,8 @@ and waits return immediately). Use the simulation harness for those.
 
 ## Status / what is open
 
-* v0.1.2-alpha in `main`, December 2026. v0.1.0 and v0.1.1 could not preload on
+* v0.1.3-alpha in `main`, December 2026: the fixes of an external review.
+  v0.1.0 and v0.1.1 could not preload on
   a real printer: a lease waited for itself. The simulation had a simplified
   stepper and batch mode skips every wait, so no test showed it.
 

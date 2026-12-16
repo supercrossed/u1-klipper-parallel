@@ -5,7 +5,7 @@ batch mode, not yet on a real Snapmaker U1.** Use it only if you are ready to
 stop the printer by hand, and follow `docs/Parallel_Testing.md` step by step
 before you print.
 
-## Next version (unreleased)
+## New in v0.1.3-alpha
 
 Background motion:
 
