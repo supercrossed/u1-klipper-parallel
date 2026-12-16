@@ -47,13 +47,19 @@ There are two images:
 | `U1_extended-parallel_...` | U1 without AFC |
 | `U1_extended-afc-parallel_...` | U1 with AFC-Klipper-Add-On |
 
+The images are based on Extended Firmware `v2.1.2-paxx12-25` (stock firmware
+2.1.2). U1s with the newer mainboard (`gd32h757`, Klipper config
+`printer_v2.cfg`) need this version or newer. The images up to v0.1.2-alpha
+are older: Klipper does not start on these printers. Stock firmware 2.2.0 is
+not supported yet.
+
 **Build it on GitHub.** Make a fork of this repository, then in your fork:
 *Actions → U1 firmware → Run workflow*.
 
 **Build it on your own computer** (Linux or macOS with Docker):
 
 ```bash
-git clone https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware.git
+git clone -b v2.1.2-paxx12-25 https://github.com/paxx12-snapmaker-u1/SnapmakerU1-Extended-Firmware.git
 git clone https://github.com/supercrossed/u1-klipper-parallel.git
 u1-klipper-parallel/scripts/u1/build_extended_mod.sh SnapmakerU1-Extended-Firmware
 cd SnapmakerU1-Extended-Firmware
@@ -98,7 +104,9 @@ Parallel.
 
 **Without flashing, for testing:** if the Extended Firmware with SSH is
 already running, `scripts/u1/install_over_ssh.sh <printer-ip>` copies the
-files. The next firmware update removes them again.
+files and restarts Klipper and Moonraker. The next firmware update removes
+them again. With the newer mainboard (`printer_v2.cfg`) the Extended Firmware
+has to be `v2.1.2-paxx12-25` or newer.
 
 ## 3. Copy the config folder
 

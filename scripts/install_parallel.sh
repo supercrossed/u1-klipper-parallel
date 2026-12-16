@@ -64,4 +64,8 @@ else
     echo "    [parallel_motion]"
     echo
     echo "then restart Klipper: sudo systemctl restart klipper"
+    echo
+    echo "The G-code script $SRC/scripts/parallel_preload.py"
+    echo "runs in the slicer on your PC, see docs/Parallel_Slicer.md,"
+    echo "\"B) On your PC\"."
 fi

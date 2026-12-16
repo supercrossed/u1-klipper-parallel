@@ -49,7 +49,9 @@ Klipper Parallel follows this rule directly and never asks the print queue.
   was.
 * **No stop for TMC drivers.** Klipper stops the print head when a motor
   with a TMC driver is switched on for the first time. Background motors
-  skip that step.
+  skip that step: they set the phase of the driver to 0 instead of reading
+  it. This is fine for lanes and extruders. Do not move a stepper with
+  `endstop_phase` in the background, its homing would use the wrong phase.
 * **Protection.** If a tool change needs a toolhead that still moves in the
   background, it waits until that move is done (up to `wait_timeout`, then
   5 minutes for the motor). On the U1 it waits before the toolhead is

@@ -15,7 +15,9 @@ An auxiliary stepper that never flushes the toolhead. It accepts all the
 usual stepper pin options (`step_pin`, `dir_pin`, `enable_pin`,
 `microsteps`, `rotation_distance`, `full_steps_per_rotation`, `gear_ratio`,
 `step_pulse_duration`). TMC driver sections work as for any stepper
-(`[tmc2209 background_stepper NAME]`).
+(`[tmc2209 background_stepper NAME]`). The driver phase is set to 0, not
+read, so `endstop_phase` can not be used with it
+([How it works](Parallel_Operations.md)).
 
 | Option | Default | Description |
 |---|---|---|

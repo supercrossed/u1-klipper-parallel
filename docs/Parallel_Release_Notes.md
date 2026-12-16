@@ -1,11 +1,67 @@
-# Klipper Parallel v0.1.2-alpha
+# Klipper Parallel
 
 **Early alpha: tested in simulation and in real Klipper
 batch mode, not yet on a real Snapmaker U1.** Use it only if you are ready to
 stop the printer by hand, and follow `docs/Parallel_Testing.md` step by step
 before you print.
 
-## New since v0.1.1-alpha
+## Next version (unreleased)
+
+Background motion:
+
+* A background move hands over only 0.1 s in advance, so it stops faster
+* A sensor seek passes the sensor by at most `seek_max_overshoot` (10 mm),
+  also while the U1 prints or waits in a `G4`
+* If AFC or Happy Hare takes back its motor during a background move, the
+  move stops and the lane is marked as an error. It no longer waits up to
+  5 minutes
+* A toolhead change, `M84` and the idle timeout wait for background moves,
+  but not forever
+* Klipper Parallel checks at the start that the Klipper of the printer has
+  what it needs, and stops with a message if not
+* Background motors with a TMC driver: the driver phase is set to 0, not
+  read. Do not use them with `endstop_phase`
+
+Preload and tool change:
+
+* A failed tool change pauses the print on the U1. `RESUME` tries it again
+* Print end: the nozzle no longer waits on the part for a running preload
+* The U1 heats only two nozzles at once: a preload never makes the printing
+  toolhead wait for its heat
+* `idle_unload: retract` shapes the tip before the pull
+  (`idle_unload_tip_moves`)
+* No print temperature known: the toolhead is heated to the load temperature
+* The first filament is no longer purged twice at the print start
+* The purge macros of the U1 no longer leave the acceleration at 10000
+* The U1's prime command gets the index of the toolhead, not the T number
+* The plan of the print survives a power loss
+* `PARALLEL_WAIT`: one timeout for all, `ERROR=0` gives only a message
+* `PARALLEL_TOOL_CHANGE PURGE_LENGTH=`, and `--replace-t` keeps the
+  parameters of a `T` line
+
+AFC:
+
+* New lane layout `lanes/u1-afc-emu.cfg` for AFC with an EMU (virtual hub)
+* Lanes on a virtual hub or `hub: direct` park on their load switch, like
+  AFC does
+* AFC lanes use AFC's `long_moves_accel` if `accel` is not set
+* AFC's own lane moves wait for a background move of that lane
+
+Firmware image:
+
+* Based on Extended Firmware `v2.1.2-paxx12-25` (stock firmware 2.1.2). U1s
+  with the newer mainboard (`gd32h757`, `printer_v2.cfg`) need it: with the
+  older images Klipper does not start there. Stock firmware 2.2.0 is not
+  supported yet
+* `scripts/u1/install_over_ssh.sh` also restarts Moonraker, and says how to
+  turn on the slicer script on the printer
+* Test plan: check that the extruder motors of parked toolheads stay on
+  (`vref_sw_pin`)
+
+**Update:** flash the image, then replace `core/` in your config folder, see
+"Update to a newer image" in `docs/Parallel_U1_Setup.md`.
+
+## New in v0.1.2-alpha
 
 > **Do not use the images v0.1.0 and v0.1.1 for a preload.** On a real printer
 > every background move of a parked toolhead, an AFC lane or a Happy Hare gear
@@ -47,22 +103,6 @@ Fixed, preload:
   use
 * `standby_temp` is only used if the print temperature is known
 
-* A failed tool change cancelled the print on the U1. Now it pauses, and
-  `RESUME` tries the change again
-* Print end: the nozzle no longer waits on the part for a running preload,
-  and a timeout there no longer turns the print into an error
-* The U1 heats only two nozzles at once: a preload never makes the printing
-  toolhead wait for its heat
-* `idle_unload: retract` shapes the tip before the pull
-  (`idle_unload_tip_moves`)
-* No print temperature known: the toolhead is heated to the load temperature,
-  not left cold
-* The first filament was purged twice at the print start if it was a new lane
-* The purge macros of the U1 left the acceleration at 10000
-* The U1's prime command got the T number, not the index of the toolhead
-* The plan of the print survives a power loss, and the U1 saves the toolhead
-  after every tool change
-
 Fixed, AFC and Happy Hare:
 
 * AFC: after a lane change on the same toolhead, the old lane motor was still
@@ -80,8 +120,6 @@ Fixed, slicer script:
   20 seconds
 * Works with Happy Hare's `[mmu_server]` in every order
 * `--force` is gone, it wrote every command twice
-* `--replace-t` keeps the parameters of a `T` line, for example
-  `PURGE_LENGTH=`
 
 New: `!name` inverts every sensor, also a `[parallel_sensor]`.
 

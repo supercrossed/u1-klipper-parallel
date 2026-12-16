@@ -73,5 +73,10 @@ Build: \`./dev.sh make build PROFILE=extended-$MOD\`
 
 Configure: copy /usr/local/share/klipper-parallel/config/parallel into
 printer_data/config/extended/klipper/, see the README.md in that folder.
+
+Slicer plan on the printer: create
+printer_data/config/extended/moonraker/parallel_preload.cfg once, see
+/usr/local/share/klipper-parallel/docs/Parallel_Slicer.md,
+"1. Turn on the script".
 MD
 echo "Klipper Parallel mod written to $EXT/overlays/mods/$MOD ($GITREV)"

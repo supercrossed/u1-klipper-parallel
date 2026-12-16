@@ -31,7 +31,10 @@ scp -r "$TMP"/extras/*.py "$LOGIN@$IP:/home/lava/klipper/klippy/extras/"
 scp "$TMP/parallel_preload.py" "$LOGIN@$IP:/home/lava/klipper/scripts/"
 scp "$TMP/parallel_preload.py" "$LOGIN@$IP:/home/lava/moonraker/moonraker/components/parallel_preload.py"
 scp -r "$TMP/config" "$TMP/docs" "$LOGIN@$IP:$SHARE/"
-ssh "$LOGIN@$IP" "chown -R 1000:1000 /home/lava/klipper/klippy/extras /home/lava/klipper/scripts/parallel_preload.py /home/lava/moonraker/moonraker/components/parallel_preload.py; chmod 755 /home/lava/klipper/scripts/parallel_preload.py; find /home/lava/klipper/klippy/extras -name '*.pyc' -delete; /etc/init.d/S60klipper restart || true"
+ssh "$LOGIN@$IP" "chown -R 1000:1000 /home/lava/klipper/klippy/extras /home/lava/klipper/scripts/parallel_preload.py /home/lava/moonraker/moonraker/components/parallel_preload.py; chmod 755 /home/lava/klipper/scripts/parallel_preload.py; find /home/lava/klipper/klippy/extras -name '*.pyc' -delete"
+# Moonraker loads the parallel_preload component only when it starts
+ssh "$LOGIN@$IP" "/etc/init.d/S60klipper restart || true; \
+    /etc/init.d/S61moonraker restart || true"
 echo "Installed. Your own configuration was not touched."
 if ssh "$LOGIN@$IP" "test -d /home/lava/printer_data/config/extended/klipper/parallel"; then
     echo "Do not copy the whole config folder again, it would overwrite your settings."
@@ -41,3 +44,6 @@ if ssh "$LOGIN@$IP" "test -d /home/lava/printer_data/config/extended/klipper/par
 else
     echo "Next: copy $SHARE/config/parallel into extended/klipper/, see its README.md."
 fi
+echo "For the slicer plan on the printer create"
+echo "extended/moonraker/parallel_preload.cfg once, see"
+echo "$SHARE/docs/Parallel_Slicer.md, \"1. Turn on the script\"."

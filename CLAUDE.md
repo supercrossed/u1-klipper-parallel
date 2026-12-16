@@ -296,6 +296,11 @@ and waits return immediately). Use the simulation harness for those.
   purged),
   `SM_PRINT_END_AUTO_UNLOAD_FILAMENT`. `PAUSE` cools every head to 40 °C,
   `RESUME` picks the head with `T<n> A0`.
+* Two mainboards: `printer.cfg` (v1) and `printer_v2.cfg` (`gd32h757`). The
+  extended firmware adds `[include extended/klipper/*.cfg]` to the second one
+  only from `v2.1.2-paxx12-25`, which is the pin in `u1-firmware.yaml`. Its
+  `develop` branch is stock 2.2.0, whose Klipper source is not published:
+  do not move the pin there before it is checked on a printer.
 * Slicer G-Code has bare `T<n>` lines and `; Change Tool X -> Tool Y`
   comments.
 * Older toolhead: step generation runs 1 to 2 s ahead of real time while
