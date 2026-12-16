@@ -83,9 +83,10 @@ class StepperMotor(object):
     def move(self, distance, speed, accel):
         return self.bgs.move(distance, speed, accel)
     def seek(self, distance, sensor, trigger, offset, speed, seek_speed,
-             window, accel):
+             window, accel, max_overshoot=0.):
         return self.bgs.seek(distance, sensor, trigger, offset, speed,
-                             seek_speed, window, accel)
+                             seek_speed, window, accel,
+                             max_overshoot=max_overshoot)
     def stop(self):
         self.bgs.stop()
     def set_enable(self, enable):
@@ -128,13 +129,14 @@ class LeaseMotor(object):
                             accel=accel or self.accel)
         return self.mover.submit(req)
     def seek(self, distance, sensor, trigger, offset, speed, seek_speed,
-             window, accel):
+             window, accel, max_overshoot=0.):
         req = MotionRequest('seek', target=distance, relative=True,
                             speed=speed or self.speed,
                             accel=accel or self.accel,
                             seek_speed=seek_speed, seek_window=window,
                             sensor=sensor, trigger_state=trigger,
-                            trigger_offset=offset)
+                            trigger_offset=offset,
+                            max_overshoot=max_overshoot)
         return self.mover.submit(req)
     def stop(self):
         self.mover.stop()
@@ -231,7 +233,7 @@ class U1FeederMotor(object):
         self._run(distance / self.mm_per_second)
         return _DoneRequest('ok')
     def seek(self, distance, sensor, trigger, offset, speed, seek_speed,
-             window, accel):
+             window, accel, max_overshoot=0.):
         if distance <= 0.:
             return _DoneRequest('not_triggered')
         if sensor is not None and sensor.get_state() == trigger:
@@ -575,6 +577,8 @@ class ParallelLane(object):
         self.load_seek_speed = config.getfloat('load_seek_speed',
                                                self.seek_speed, above=0.)
         self.seek_window = config.getfloat('seek_window', 40., minval=0.)
+        self.seek_max_overshoot = config.getfloat('seek_max_overshoot', 10.,
+                                                  minval=0.)
         self.gate_sensor = parallel_sensor.lookup_sensor(
             config, config.get('gate_sensor', None))
         self.staged_sensor_ref = config.get('staged_sensor', None)
@@ -778,6 +782,13 @@ class ParallelLanes(object):
                                             self._handle_ready)
         self.printer.register_event_handler("parallel_motion:pre_activate",
                                             self._handle_pre_activate)
+        self.printer.register_event_handler("parallel_motion:pre_pick",
+                                            self._wait_head_op)
+        self.printer.register_event_handler("parallel_motion:owner_takeover",
+                                            self._handle_owner_takeover)
+        self.printer.register_event_handler("parallel_motion:stopped",
+                                            self._handle_motion_stopped)
+        self.pm.register_busy_check(self._any_op_running)
         self.printer.register_event_handler("klippy:shutdown",
                                             self._handle_shutdown)
         self._register_commands()
@@ -835,9 +846,9 @@ class ParallelLanes(object):
         for obj in list(self.lanes.values()) + list(self.heads.values()):
             if obj.op is not None and not obj.op.done:
                 obj.op.cancel_requested = True
-    def _handle_pre_activate(self, extruder):
-        # An extruder becomes the active one (any toolchange path).  A
-        # background operation on that head must end first.
+    def _wait_head_op(self, extruder):
+        # A background operation on that head must end first (command
+        # context, before the toolhead is picked up)
         name = getattr(extruder, 'name', None)
         for head in self.heads.values():
             if head.extruder_name != name:
@@ -851,8 +862,40 @@ class ParallelLanes(object):
                     raise self.printer.command_error(
                         "Timeout waiting for %s before activating %s"
                         % (op.name, head.name))
-            head.suppress_runout(False)
-            self.materials.head_activated(head)
+    def _handle_pre_activate(self, extruder):
+        # An extruder becomes the active one (any toolchange path)
+        name = getattr(extruder, 'name', None)
+        try:
+            self._wait_head_op(extruder)
+        finally:
+            for head in self.heads.values():
+                if head.extruder_name == name:
+                    head.suppress_runout(False)
+                    self.materials.head_activated(head)
+    def _any_op_running(self):
+        for obj in list(self.lanes.values()) + list(self.heads.values()):
+            if obj.is_busy():
+                return True
+        return False
+    def _handle_owner_takeover(self, lease):
+        # The owner of a leased stepper (AFC, Happy Hare, the toolhead)
+        # needs it now: cancel the operations that use it
+        for lane in self.lanes.values():
+            motor = getattr(lane, 'motor', None)
+            if getattr(motor, 'lease', None) is lease and lane.is_busy():
+                lane.op.cancel_requested = True
+        for head in self.heads.values():
+            if head.lease is lease and head.is_busy():
+                head.op.cancel_requested = True
+    def _handle_motion_stopped(self, reason):
+        # All background motion was stopped (M84 while it ran): where the
+        # filament of a moving lane is, is not known any more
+        for obj in list(self.lanes.values()) + list(self.heads.values()):
+            if obj.is_busy():
+                obj.op.cancel_requested = True
+        for lane in self.lanes.values():
+            if lane.state == LANE_BUSY:
+                lane.set_state(LANE_ERROR, reason)
     # Lane states across restarts
     def _get_state_file(self):
         if self.state_file is not None:
@@ -1118,15 +1161,17 @@ class ParallelLanes(object):
 
         The lane slows down to the seek speed seek_window before the
         expected position and keeps searching for seek_extra behind it, so
-        the sensor does not trigger at full speed (the older toolhead can
-        not stop committed motion for up to ~2.5s).
+        the sensor does not trigger at full speed.  Motion that is already
+        committed can not be stopped; in the slow window the engine keeps
+        it within seek_max_overshoot of the motor.
         """
         s = 1. if distance >= 0. else -1.
         total = distance + s * lane.seek_extra
         window = lane.seek_window + lane.seek_extra
         req = lane.motor.seek(total, sensor, trigger, offset, lane.speed,
                               seek_speed or lane.seek_speed, window,
-                              lane.accel)
+                              lane.accel,
+                              max_overshoot=lane.seek_max_overshoot)
         return self._wait_req(op, req, lane.motor.stop)
     def _check_head_parked(self, head):
         if head.is_active():

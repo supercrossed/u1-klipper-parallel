@@ -251,7 +251,7 @@ class SimBackend(object):
         self.reactor = printer.reactor
         self.mcu = printer.mcu
         self.is_mainline = True
-        self.chunk_time = 0.25
+        self.chunk_time = parallel_motion.CHUNK_TIME_MQ
         self.cartesian_new_api = True
         self.hooks = []
         self.last_sg = 0.
@@ -348,6 +348,7 @@ class FakePrinter(object):
             pm.is_ready = False
             pm.quiet_steppers = []
             pm._orig_set_extruder = None
+            pm.busy_checks = []
             pm.backend.register_hook(pm._step_gen_hook)
             self.objects[name] = pm
             self.register_event_handler("klippy:connect", pm._handle_connect)
@@ -413,13 +414,14 @@ class SimBGS(object):
             speed=speed or self.velocity, accel=accel or self.accel)
         return self.mover.submit(req)
     def seek(self, distance, sensor, trigger_state=True, offset=0.,
-             speed=None, seek_speed=None, window=None, accel=None, **kw):
+             speed=None, seek_speed=None, window=None, accel=None,
+             max_overshoot=10., **kw):
         req = parallel_motion.MotionRequest(
             'seek', target=distance, relative=True,
             speed=speed or self.velocity, accel=accel or self.accel,
             seek_speed=seek_speed or 10., seek_window=window or 0.,
             sensor=sensor, trigger_state=trigger_state,
-            trigger_offset=offset)
+            trigger_offset=offset, max_overshoot=max_overshoot)
         return self.mover.submit(req)
     def stop(self):
         self.mover.stop()

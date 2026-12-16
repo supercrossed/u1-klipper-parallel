@@ -141,6 +141,130 @@ class EngineSimTest(unittest.TestCase):
         self.assertLess(mover.end_pos, 3000.)
         self.assertEqual(mover.end_v, 0.)
 
+######################################################################
+# Sensor seeks while step generation runs far ahead
+######################################################################
+
+def seek_overshoot(lead, seek_speed, sensor_at=500., max_overshoot=10.,
+                   chunk=pmod.CHUNK_TIME_TH, dwell=None):
+    """Seek a sensor with the real engine.  The step generation runs 'lead'
+    seconds ahead of the motor (U1 while printing: 1-2 s; G4: as long as
+    the dwell).  dwell=(start, length) jumps the lead for a while.  The
+    sensor sees the real motor position.  Returns how far the motor ran
+    past the sensor, the request and the console messages."""
+    printer = sim.FakePrinter()
+    pm = printer.load_object(None, 'parallel_motion')
+    backend = pm.backend
+    backend.lead = lead
+    backend.chunk_time = chunk
+    mover = pmod.BackgroundMotion(pm, 'lane')
+    sensor = sim.SimSensor(printer, 'sensor')
+    top = [0.]
+    def watch(eventtime):
+        pos = mover.get_position(eventtime)
+        top[0] = max(top[0], pos)
+        sensor._set_state(eventtime, pos >= sensor_at)
+        return eventtime + 0.005
+    printer.reactor.register_timer(watch, printer.reactor.NOW)
+    def main(p):
+        t0 = p.reactor.monotonic()
+        req = pmod.MotionRequest(
+            'seek', target=560., relative=True, speed=80.,
+            accel=600., seek_speed=seek_speed, seek_window=100.,
+            sensor=sensor, max_overshoot=max_overshoot)
+        mover.submit(req)
+        if dwell is not None:
+            sim.sleep(p, dwell[0])
+            backend.lead = dwell[1]
+            sim.sleep(p, dwell[1])
+            backend.lead = lead
+        req.wait(p.reactor, 600.)
+        return req, p.reactor.monotonic() - t0
+    req, took = sim.run(printer, main, timeout=900.)
+    return top[0] - sensor_at, req, printer.gcode.responses, mover, took
+
+class SeekOvershootTest(unittest.TestCase):
+    def test_overshoot_with_a_large_lead(self):
+        # U1 while printing: step generation up to 2 s ahead
+        for speed in (10., 20.):
+            over, req, msgs, mover, took = seek_overshoot(2., speed)
+            self.assertEqual(req.result, 'triggered')
+            self.assertLess(over, 11.5, speed)
+            self.assertGreater(req.holds, 0)
+            self.assertAlmostEqual(mover.end_pos, 500., delta=1.)
+            self.assertEqual(msgs, [])
+    def test_overshoot_during_a_dwell(self):
+        # G4 P10000 moves step generation 10 s ahead
+        over, req, msgs, mover, took = seek_overshoot(0.5, 10.,
+                                                      dwell=(5., 10.))
+        self.assertEqual(req.result, 'triggered')
+        self.assertLess(over, 11.5)
+    def test_small_lead_does_not_stop(self):
+        # Mainline Klipper: no holds, the seek is not slower
+        over, req, msgs, mover, took = seek_overshoot(
+            0.45, 10., chunk=pmod.CHUNK_TIME_MQ)
+        self.assertEqual(req.holds, 0)
+        self.assertLess(over, 10.)
+    def test_without_limit(self):
+        # What the limit prevents
+        over, req, msgs, mover, took = seek_overshoot(2., 10.,
+                                                      max_overshoot=0.)
+        self.assertGreater(over, 15.)
+    def test_sensor_before_the_window(self):
+        # The sensor triggers at full speed: a clear warning
+        over, req, msgs, mover, took = seek_overshoot(0.5, 10.,
+                                                      sensor_at=300.)
+        self.assertEqual(req.result, 'triggered')
+        self.assertAlmostEqual(req.early, 160., delta=10.)
+        self.assertTrue(any('before the slow seek window' in m
+                            for m in msgs), msgs)
+    def test_commit_horizon(self):
+        # Never more than chunk_time past the step generation time
+        printer = sim.FakePrinter()
+        pm = printer.load_object(None, 'parallel_motion')
+        backend = pm.backend
+        backend.lead = 2.
+        mover = pmod.BackgroundMotion(pm, 'lane')
+        worst = [0.]
+        def hook(sg):
+            if mover.pending:
+                worst[0] = max(worst[0], mover.end_time - sg)
+        backend.hooks.append(hook)
+        def main(p):
+            req = pmod.MotionRequest('move', target=500., relative=True,
+                                     speed=50., accel=500.)
+            mover.submit(req)
+            sim.sleep(p, 3.)
+            req.wait(p.reactor, 60.)
+            return req
+        req = sim.run(printer, main)
+        self.assertEqual(req.result, 'ok')
+        self.assertAlmostEqual(mover.end_pos, 500., places=4)
+        self.assertLess(worst[0], backend.kin_flush_delay()
+                        + backend.chunk_time + pmod.MIN_PIECE_TIME + 1e-6)
+
+class AxisHistoryTest(unittest.TestCase):
+    def test_axis_moves_expire(self):
+        # G1 A.. writes to the trapq itself: its history must not grow
+        # for the whole print
+        import types
+        from extras import background_stepper
+        printer = sim.FakePrinter()
+        pm = printer.load_object(None, 'parallel_motion')
+        mover = pmod.BackgroundMotion(pm, 'lane')
+        bgs = types.SimpleNamespace(axis_carry=0., axis_vlimit=100.,
+                                    axis_alimit=1000., mover=mover, pm=pm,
+                                    axis_extern_moves=0)
+        t = 10.
+        for i in range(2000):
+            move = types.SimpleNamespace(
+                move_d=10., accel_t=.1, cruise_t=.3, decel_t=.1,
+                start_v=0., cruise_v=25., accel=250.)
+            t += .5
+            background_stepper.BackgroundStepper._axis_emit(bgs, move, 1., t)
+        self.assertAlmostEqual(mover.end_pos, 2000., places=4)
+        self.assertLess(len(mover.history), 3 * (pmod.HISTORY_TIME / .5 + 2))
+
 class LaneManagerSimTest(unittest.TestCase):
     def test_toolchanger_sequence(self):
         printer, mgr, path, bgs = two_heads()

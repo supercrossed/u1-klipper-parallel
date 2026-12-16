@@ -14,6 +14,7 @@
 #   accel: 600              # default acceleration (mm/s^2)
 #   seek_velocity: 10       # default final approach speed of seek moves
 #   seek_window: 40         # default length of the slow final approach
+#   seek_max_overshoot: 10  # how far a seek may run past the sensor (mm)
 #   gcode_axis:             # optional letter to register as virtual G1 axis
 #   axis_velocity_limit: 30 # virtual axis speed limit (mm/s)
 #   axis_accel_limit: 500   # virtual axis accel limit (mm/s^2)
@@ -22,7 +23,8 @@
 #   BG_STEPPER STEPPER=<name> MOVE=<pos> | DISTANCE=<mm> [SPEED=] [ACCEL=]
 #              [AT=now|lookahead] [DELAY=<s>] [WAIT=0|1]
 #   BG_STEPPER STEPPER=<name> SEEK=<max mm> SENSOR=<ref> [TRIGGER=1|0]
-#              [OFFSET=<mm>] [SEEK_SPEED=] [WINDOW=] [AT=] [WAIT=]
+#              [OFFSET=<mm>] [SEEK_SPEED=] [WINDOW=] [MAX_OVERSHOOT=]
+#              [AT=] [WAIT=]
 #   BG_STEPPER STEPPER=<name> STOP=1
 #   BG_STEPPER STEPPER=<name> SET_POSITION=<pos>
 #   BG_STEPPER STEPPER=<name> ENABLE=0|1
@@ -182,6 +184,8 @@ class BackgroundStepper(object):
         self.accel = config.getfloat('accel', 500., above=0.)
         self.seek_velocity = config.getfloat('seek_velocity', 10., above=0.)
         self.seek_window = config.getfloat('seek_window', 30., minval=0.)
+        self.seek_max_overshoot = config.getfloat('seek_max_overshoot', 10.,
+                                                  minval=0.)
         self.cfg_axis = config.get('gcode_axis', None)
         self.axis_vlimit = config.getfloat('axis_velocity_limit', 30.,
                                            above=0.)
@@ -228,7 +232,9 @@ class BackgroundStepper(object):
         return self._submit(req, at_lookahead, delay)
     def seek(self, distance, sensor, trigger_state=True, offset=0.,
              speed=None, seek_speed=None, window=None, accel=None,
-             at_lookahead=False, delay=0., label=None):
+             at_lookahead=False, delay=0., label=None, max_overshoot=None):
+        if max_overshoot is None:
+            max_overshoot = self.seek_max_overshoot
         req = MotionRequest('seek', target=distance, relative=True,
                             speed=speed or self.velocity,
                             accel=accel or self.accel,
@@ -236,7 +242,8 @@ class BackgroundStepper(object):
                             seek_window=(self.seek_window if window is None
                                          else window),
                             sensor=sensor, trigger_state=trigger_state,
-                            trigger_offset=offset, label=label)
+                            trigger_offset=offset, label=label,
+                            max_overshoot=max_overshoot)
         return self._submit(req, at_lookahead, delay)
     def _submit(self, req, at_lookahead, delay):
         return parallel_motion.submit_request(self.pm, self.mover, req,
@@ -356,6 +363,7 @@ class BackgroundStepper(object):
             t += dt
         m.end_time = max(m.end_time, end_time)
         m.end_v = 0.
+        m.expire_history()
         self.axis_extern_moves += 1
     # Synchronize with an extruder (final load assist)
     def sync_to_extruder(self, extruder_name):
@@ -453,6 +461,9 @@ class BackgroundStepper(object):
                                                       above=0.),
                             window=gcmd.get_float('WINDOW', self.seek_window,
                                                   minval=0.),
+                            max_overshoot=gcmd.get_float(
+                                'MAX_OVERSHOOT', self.seek_max_overshoot,
+                                minval=0.),
                             accel=accel, at_lookahead=at_lookahead,
                             delay=delay)
         elif gcmd.get('DISTANCE', None) is not None:

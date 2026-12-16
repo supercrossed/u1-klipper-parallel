@@ -187,9 +187,17 @@ Mark the filament at the lane motor and push it by hand.
 | `toolhead_offset` | go on this far behind the toolhead sensor, up to the gears |
 | `unload_distance` (materials) | from the gears back until the filament is out of them. The lane motor pulls it the rest of the way. Lane on a U1 feeder: back behind the Y-merge, the feeder can not pull |
 
-During a print the U1 plans motor steps about 2 seconds ahead. A motor can
-pass a sensor by up to `seek_speed × 2.5 s` before it comes back. With
-`seek_speed: 10` keep 25 mm of free tube behind the sensor.
+During a print the U1 plans motor steps 1 to 2 seconds ahead, during a
+`G4` even longer. Steps that are planned can not be taken back. So in the
+slow part of a seek (`seek_window`) the motor never runs more than
+`seek_max_overshoot` (10 mm) ahead of where it really is. If needed it
+stops and waits a moment, so the seek can be slower while the U1 prints.
+Keep about 15 mm of free tube behind each sensor.
+
+If a sensor switches before the slow part, the motor is still fast and can
+run on for up to 160 mm. The console then shows "sensor reached ... before
+the slow seek window". Measure the distance again or use a longer
+`seek_window`.
 
 ### Feeders of the U1
 

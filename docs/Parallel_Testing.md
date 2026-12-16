@@ -111,5 +111,5 @@ Open an issue with
 * the output of `PARALLEL_STATUS` and `PARALLEL_MOTION_STATUS`
 * `klippy.log`
 
-`PARALLEL_MOTION_STATUS` must show `behind=0` for every motor. Anything
-else is worth a report, even if the print looks fine.
+A warning "sensor reached ... before the slow seek window" is worth a
+report too: a distance in the config is wrong.

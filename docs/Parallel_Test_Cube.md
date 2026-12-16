@@ -117,8 +117,8 @@ Keep the console of Fluidd or Mainsail open, with `verbose: True` in
 | about 40 s before band 4 | toolhead 1 heats up to its print temperature |
 | change to band 4 | only a toolhead swap, then the purge |
 
-During a background load, run `PARALLEL_MOTION_STATUS`. `behind=0` has to be
-there for every motor.
+During a background load, run `PARALLEL_MOTION_STATUS`. It shows where every
+motor is and whether it is busy.
 
 ## 5. After the print
 

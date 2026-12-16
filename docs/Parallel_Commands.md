@@ -15,7 +15,7 @@ See [Move a motor mid-print](Parallel_Motion.md) for examples.
 | `MANUAL_STEPPER STEPPER=<name> BG=1 ENABLE=0\|1` | motor off / on |
 | `BG_STEPPER STEPPER=<name> DISTANCE=<mm> [SPEED=] [ACCEL=] [AT=now\|lookahead] [DELAY=<s>] [WAIT=0]` | move a `[background_stepper]` by a distance |
 | `BG_STEPPER STEPPER=<name> MOVE=<pos> ...` | move it to a position |
-| `BG_STEPPER STEPPER=<name> SEEK=<mm> SENSOR=<sensor> [TRIGGER=1] [OFFSET=] [SEEK_SPEED=] [WINDOW=]` | move until the sensor switches, at most `SEEK` mm. The last `WINDOW` mm are slow |
+| `BG_STEPPER STEPPER=<name> SEEK=<mm> SENSOR=<sensor> [TRIGGER=1] [OFFSET=] [SEEK_SPEED=] [WINDOW=] [MAX_OVERSHOOT=]` | move until the sensor switches, at most `SEEK` mm. The last `WINDOW` mm are slow, and there the motor passes the sensor by at most `MAX_OVERSHOOT` mm (default `seek_max_overshoot`) |
 | `BG_STEPPER STEPPER=<name> STOP=1` | slow down and stop |
 | `BG_STEPPER STEPPER=<name> SET_POSITION=<pos>` | set the position. Not while it is a G-Code axis or turns with an extruder |
 | `BG_STEPPER STEPPER=<name> ENABLE=0\|1` | motor off / on |
@@ -23,7 +23,7 @@ See [Move a motor mid-print](Parallel_Motion.md) for examples.
 | `BG_STEPPER STEPPER=<name> SYNC_EXTRUDER=<extruder>` | turn together with an extruder. `SYNC_EXTRUDER=` ends it. **Stops the print for a moment** |
 | `BG_STEPPER_WAIT STEPPER=<name> [TIMEOUT=]` | wait until this motor stands still |
 | `BG_EXTRUDER_MOVE EXTRUDER=<name> DISTANCE=<mm> [SPEED=5] [ACCEL=500] [ALLOW_COLD=0] [WAIT=0]` | move the extruder of a parked toolhead |
-| `PARALLEL_MOTION_STATUS` | state of every background motor |
+| `PARALLEL_MOTION_STATUS` | state of every background motor. `holds=`: how often a seek waited for its motor, `jumps=`: how often the step generation jumped ahead. Both are normal |
 | `QUERY_PARALLEL_SENSOR SENSOR=<name>` | state of a `[parallel_sensor]` |
 
 ## Change and preload filaments

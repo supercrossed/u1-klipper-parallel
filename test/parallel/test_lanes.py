@@ -56,21 +56,66 @@ class InterlockTest(unittest.TestCase):
             self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
             st = printer.objects['extruder1'].extruder_stepper.stepper
             self.assertEqual((st.sk, st.tq), ('owner_sk', 'owner_tq'))
-    def test_activation_timeout_is_an_error(self):
+    def test_activation_timeout_stops_the_job(self):
+        # set_extruder never raises: the U1 calls it after the physical
+        # pick.  The background job is stopped and fails instead.
         printer, mgr, path, bgs = two_heads(
             mgr_opts={'wait_timeout': '1'}, lane_extra={'b1': {'speed': '5'}})
         def main(p):
             op = mgr.prepare(3)
             watch_phase(p, op, 'stage')
+            t0 = p.reactor.monotonic()
+            p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder1")
+            waited = p.reactor.monotonic() - t0
+            op.wait(30.)
+            return op, waited
+        op, waited = sim.run(printer, main)
+        self.assertTrue(op.cancel_requested)
+        self.assertLess(waited, 15.)
+        self.assertEqual(printer.activations, ['extruder1'])
+        self.assertIsNotNone(op.error)
+        for lane in op.lanes:
+            self.assertNotEqual(lane.state, pl.LANE_BUSY)
+        st = printer.objects['extruder1'].extruder_stepper.stepper
+        self.assertEqual((st.sk, st.tq), ('owner_sk', 'owner_tq'))
+    def test_pick_waits_before_the_toolhead_moves(self):
+        # U1: T<n> A0 / PICK_EXTRUDER<n> pick the toolhead and only then
+        # call set_extruder.  The wait (and its timeout) comes first.
+        printer, mgr, path, bgs = two_heads(
+            mgr_opts={'wait_timeout': '1'}, lane_extra={'b1': {'speed': '5'}})
+        ext = printer.objects['extruder1']
+        picks = []
+        def cmd_SWITCH_EXTRUDER(gcmd):
+            action = gcmd.get_command_parameters().get('ACTION')
+            picks.append(action)
+            if action != 'PARK':
+                printer.objects['toolhead'].set_extruder(ext, 0.)
+        ext.cmd_SWITCH_EXTRUDER = cmd_SWITCH_EXTRUDER
+        printer.objects['toolhead'].set_extruder = \
+            sim.FakeToolhead.set_extruder.__get__(printer.objects['toolhead'])
+        mgr.pm._orig_set_extruder = None
+        mgr.pm._handle_connect()
+        class Cmd(object):
+            def __init__(self, action=None):
+                self.params = {} if action is None else {'ACTION': action}
+            def get_command_parameters(self):
+                return self.params
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            ext.cmd_SWITCH_EXTRUDER(Cmd('PARK'))    # parking never waits
             with self.assertRaises(sim.CommandError):
-                p.run_line("ACTIVATE_EXTRUDER EXTRUDER=extruder1")
+                ext.cmd_SWITCH_EXTRUDER(Cmd('PICK'))
+            op.wait(30.)
+            ext.cmd_SWITCH_EXTRUDER(Cmd('PICK'))
             return op
         op = sim.run(printer, main)
         self.assertTrue(op.cancel_requested)
-        self.assertEqual(printer.activations, [])
+        self.assertEqual(picks, ['PARK', 'PICK'])
     def test_owner_guard(self):
-        # The owner of a leased stepper swaps its motion queue: it has to
-        # wait until the background move is finished
+        # The owner of a leased stepper swaps its motion queue: the
+        # background move is stopped, the owner waits only for the motion
+        # that is already committed
         printer, mgr, path, bgs = two_heads()
         pm = mgr.pm
         def main(p):
@@ -85,12 +130,49 @@ class InterlockTest(unittest.TestCase):
             old = st.set_trapq('my_tq')
             return req, p.reactor.monotonic() - t0, old, st, lease
         req, waited, old, st, lease = sim.run(printer, main)
-        self.assertEqual(req.result, 'ok')
-        self.assertGreater(waited, 2.)
+        self.assertEqual(req.result, 'stopped')
+        self.assertLess(waited, 2.)
         self.assertEqual(old, 'owner_tq')
         self.assertEqual(st.tq, 'my_tq')
         self.assertFalse(lease.active)
-        self.assertAlmostEqual(lease.total_moved, -50., places=4)
+        self.assertLess(lease.total_moved, 0.)
+        self.assertGreater(lease.total_moved, -50.)
+        self.assertEqual(lease.owner_waits, 1)
+    def test_owner_guard_never_raises(self):
+        # A job that does not stop: the owner takes the stepper by force
+        printer, mgr, path, bgs = two_heads()
+        pm = mgr.pm
+        def main(p):
+            st = p.objects['extruder1'].extruder_stepper.stepper
+            lease = pm.get_lease('extruder1')
+            lease.holders.append(lambda: True)
+            lease.acquire()
+            t0 = p.reactor.monotonic()
+            st.set_trapq('my_tq')
+            return p.reactor.monotonic() - t0, st, lease
+        waited, st, lease = sim.run(printer, main)
+        self.assertLess(waited, pmod.OWNER_WAIT_TIMEOUT + 1.)
+        self.assertFalse(lease.active)
+        self.assertEqual(st.tq, 'my_tq')
+    def test_owner_guard_cancels_the_operation(self):
+        # The owner needs a stepper while a lane operation holds it: the
+        # operation fails and its lane is in the error state
+        printer, mgr, path, bgs = two_heads(
+            lane_extra={'b1': {'speed': '20'}})
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'load to toolhead')
+            st = p.objects['extruder1'].extruder_stepper.stepper
+            t0 = p.reactor.monotonic()
+            st.set_trapq('my_tq')
+            waited = p.reactor.monotonic() - t0
+            op.wait(30.)
+            return op, waited, st
+        op, waited, st = sim.run(printer, main)
+        self.assertLess(waited, pmod.OWNER_WAIT_TIMEOUT)
+        self.assertTrue(op.cancel_requested)
+        self.assertIsNotNone(op.error)
+        self.assertEqual(st.tq, 'my_tq')
     def test_prepare_right_after_stage(self):
         # Both operations want the same lane
         printer, mgr, path, bgs = two_heads()
@@ -124,6 +206,56 @@ class InterlockTest(unittest.TestCase):
             return p.reactor.monotonic() - t0
         self.assertGreater(sim.run(printer, main), 4.)
         self.assertEqual(moving, [[]])
+    def test_motors_off_timeout_stops_the_lanes(self):
+        # Background motion longer than the M84 wait: stop it, wait for the
+        # committed steps, mark the lane as unknown, then switch off
+        printer, mgr, path, bgs = two_heads(
+            lane_extra={'b1': {'speed': '5'}})
+        se = printer.objects['stepper_enable'] = type('SE', (), {})()
+        moving = []
+        se.motor_off = lambda: moving.append(
+            [m.name for m in mgr.pm.movers if m.is_moving()])
+        mgr.pm._guard_motor_off()
+        saved = pmod.MOTOR_OFF_TIMEOUT
+        pmod.MOTOR_OFF_TIMEOUT = 2.
+        def main(p):
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            sim.sleep(p, 1.)
+            t0 = p.reactor.monotonic()
+            se.motor_off()
+            waited = p.reactor.monotonic() - t0
+            op.wait(30.)
+            return op, waited
+        try:
+            op, waited = sim.run(printer, main)
+        finally:
+            pmod.MOTOR_OFF_TIMEOUT = saved
+        self.assertLess(waited, 2. + pmod.STOP_WAIT_TIME)
+        self.assertEqual(moving, [[]])
+        self.assertIsNotNone(op.error)
+        self.assertEqual(mgr.lanes['b1'].state, pl.LANE_ERROR)
+        self.assertIn('motors switched off', mgr.lanes['b1'].error)
+    def test_idle_timeout_sees_background_motion(self):
+        printer, mgr, path, bgs = two_heads(
+            lane_extra={'b1': {'speed': '5'}})
+        th = printer.objects['toolhead']
+        th.check_busy = lambda eventtime: (0., eventtime, True)
+        mgr.pm._guard_check_busy(th)
+        def idle(p):
+            pt, est, empty = th.check_busy(p.reactor.monotonic())
+            return est - pt >= 1.
+        def main(p):
+            res = [idle(p)]
+            op = mgr.prepare(3)
+            watch_phase(p, op, 'stage')
+            res.append(idle(p))
+            op.cancel_requested = True
+            op.wait(30.)
+            sim.sleep(p, 2.)
+            res.append(idle(p))
+            return res
+        self.assertEqual(sim.run(printer, main), [True, False, True])
     def test_failed_preparation_stops_the_change(self):
         printer, mgr, path, bgs = two_heads(
             mgr_opts={'wait_timeout': '1'}, lane_extra={'b1': {'speed': '5'}})

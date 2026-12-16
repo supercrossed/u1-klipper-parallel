@@ -138,13 +138,68 @@ class RealStepperTest(unittest.TestCase):
         self.assertEqual(self.stepper.get_trapq(), self.owner_tq)
         self.assertEqual(self.lease.owner_waits, 0)
     def test_owner_has_to_wait(self):
+        # The owner stops the background move and waits only for the
+        # committed motion
         def main(p):
             self.lease.acquire().submit(Request(target=40.))
             self.pm._auto_release(self.lease)
+            sim.sleep(p, .5)
+            t0 = p.reactor.monotonic()
             self.stepper.set_position((0., 0., 0.))
-            return self.moved()
-        self.assertAlmostEqual(sim.run(self.printer, main), 40., delta=.01)
+            return self.moved(), p.reactor.monotonic() - t0
+        moved, waited = sim.run(self.printer, main)
+        self.assertGreater(moved, 1.)
+        self.assertLess(moved, 40.)
+        self.assertLess(waited, 2.)
         self.assertEqual(self.lease.owner_waits, 1)
+        self.assertAlmostEqual(self.lease.total_moved, moved, delta=.01)
+        self.assertEqual(self.stepper.get_trapq(), self.owner_tq)
+    def test_short_commit_horizon(self):
+        # Pieces are split at the step generation time plus chunk_time
+        mover = self.lease.mover
+        worst = []
+        def hook(sg):
+            if mover.pending:
+                worst.append(mover.end_time - sg)
+        self.toolhead.step_generators.append(hook)
+        def main(p):
+            self.lease.acquire().submit(Request(target=200., speed=50.))
+            self.lease.release()
+        sim.run(self.printer, main)
+        self.assertAlmostEqual(self.moved(), 200., delta=.01)
+        self.assertLess(max(worst), .001 + pmod.CHUNK_TIME_TH
+                        + pmod.MIN_PIECE_TIME + 1e-6)
+    def test_unsupported_toolhead(self):
+        # A Klipper whose toolhead lacks an internal we use fails at start
+        del self.toolhead.min_restart_time
+        with self.assertRaises(sim.ConfigError) as cm:
+            self.pm.backend._connect()
+        self.assertIn('min_restart_time', str(cm.exception))
+    def test_auto_release_timer_is_removed(self):
+        reactor = self.printer.reactor
+        def main(p):
+            sim.sleep(p, .1)    # the pause timer of this greenlet
+            before = len(reactor._timers)
+            self.lease.acquire().submit(Request(target=10.))
+            self.pm._auto_release(self.lease)
+            sim.sleep(p, 5.)
+            return before, len(reactor._timers)
+        before, after = sim.run(self.printer, main)
+        self.assertFalse(self.lease.active)
+        self.assertEqual(before, after)
+    def test_step_generation_jumps_ahead(self):
+        # G4 on the older toolhead: step generation jumps seconds ahead in
+        # one go.  Every step is still generated exactly once.
+        def main(p):
+            self.lease.acquire().submit(Request(target=300., speed=40.))
+            sim.sleep(p, 2.)
+            self.toolhead.lead = 6.
+            sim.sleep(p, 1.)
+            self.toolhead.lead = .3
+            self.lease.release()
+        sim.run(self.printer, main)
+        self.assertAlmostEqual(self.moved(), 300., delta=.01)
+        self.assertGreater(self.lease.mover.fell_behind, 0)
     def test_activation_waits_for_a_long_move(self):
         def main(p):
             self.lease.acquire().submit(Request(target=100., speed=2.))

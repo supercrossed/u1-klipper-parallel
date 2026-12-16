@@ -33,9 +33,10 @@ Klipper Parallel follows this rule directly and never asks the print queue.
      X, Y, Z, E steps                      steps of the other motor
 ```
 
-* **In short pieces.** Only about 0.25 s (current Klipper) or 0.75 s (U1) is
-  handed over in advance. A background move can be stopped or changed at any
-  time.
+* **In short pieces.** Only 0.1 s past the step generation is handed over
+  in advance. A background move can be stopped or changed at any time. The
+  step generation itself runs ahead of the motor: about 0.5 s on current
+  Klipper, 1 to 2 s on the U1 while it prints, longer during a `G4`.
 * **No calls that stop the print.** The engine never uses
   `get_last_move_time()`, `dwell()`, `wait_moves()` or
   `flush_step_generation()`.
@@ -50,7 +51,12 @@ Klipper Parallel follows this rule directly and never asks the print queue.
   with a TMC driver is switched on for the first time. Background motors
   skip that step.
 * **Protection.** If a tool change needs a toolhead that still moves in the
-  background, it waits until that move is done. `M84` waits too.
+  background, it waits until that move is done. On the U1 it waits before
+  the toolhead is picked up. If the owner of a borrowed motor (AFC, Happy
+  Hare) takes it while it moves, the background job stops and its lane is
+  marked as an error. `M84` waits up to 2 minutes, then stops the
+  background motion and marks those lanes as an error. The idle timeout
+  does not switch the printer off while a background job runs.
 
 It is plain Python on the host computer. The firmware of the MCUs stays the
 same, so it does not matter which board the motor is connected to.
@@ -180,6 +186,8 @@ next moves, or done at the end with `GCODE_AXIS=`.
   off for a parked toolhead, but only while Klipper Parallel works on it.
 * A lane with a staged sensor stops at the sensor. Without one, only the
   distance from the config is used.
-* While the U1 prints, a motor can pass a sensor by up to
-  `seek_speed × 2.5 s` before it comes back: 25 mm at 10 mm/s. Leave that
-  much space in front of the Y-merge.
+* A motor can pass a sensor before it comes back. In the slow part of a
+  seek it is at most `seek_max_overshoot` (10 mm), also while the U1 prints
+  or waits in a `G4`. Leave about 15 mm of space in front of the Y-merge.
+  A sensor that switches before the slow part is passed at full speed: the
+  console shows a warning with the distance.

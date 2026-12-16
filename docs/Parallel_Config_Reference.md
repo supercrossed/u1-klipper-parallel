@@ -23,6 +23,7 @@ usual stepper pin options (`step_pin`, `dir_pin`, `enable_pin`,
 | `accel` | 500 | default acceleration (mm/s²) |
 | `seek_velocity` | 10 | default final approach speed of seeks |
 | `seek_window` | 30 | default length of the slow approach (mm) |
+| `seek_max_overshoot` | 10 | in the slow approach the motor never runs more than this far ahead of its real position, so it passes a sensor by at most this much (mm). It stops and waits if the step generation runs too far ahead. 0 = no limit |
 | `gcode_axis` | – | register as a virtual G1 axis letter at startup |
 | `axis_velocity_limit` | 30 | virtual axis speed limit (mm/s) |
 | `axis_accel_limit` | 500 | virtual axis accel limit (mm/s²) |
@@ -123,6 +124,7 @@ NAME is usually the extruder section name.
 | `speed` / `accel` | 60 / 600 | lane move speed / accel |
 | `seek_speed` / `seek_window` | 10 / 40 | slow sensor approach |
 | `load_seek_speed` | `seek_speed` | slow approach to the toolhead sensor |
+| `seek_max_overshoot` | 10 | how far the lane may pass a sensor in the slow approach (mm). It stops and waits if the step generation runs too far ahead (U1 while printing, `G4`). 0 = no limit |
 | `seek_extra` | 60 | extra travel allowed past the nominal distance when seeking |
 | `gate_sensor` | – | filament present at the lane gate |
 | `staged_sensor` | – | sensor at the staging point (before the merge) |

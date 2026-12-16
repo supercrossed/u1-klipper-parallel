@@ -271,9 +271,16 @@ and waits return immediately). Use the simulation harness for those.
   `RESUME` picks the head with `T<n> A0`.
 * Slicer G-Code has bare `T<n>` lines and `; Change Tool X -> Tool Y`
   comments.
-* Older toolhead: step generation runs up to about 2 s ahead of real time
-  while printing, so commit chunks are 0.75 s and sensor seeks can overshoot
-  about `seek_speed × 2.5 s` before reversing.
+* Older toolhead: step generation runs 1 to 2 s ahead of real time while
+  printing, during `G4` as long as the dwell. The engine commits only
+  `chunk_time` (0.1 s) past it, and in the slow window of a seek never more
+  than `seek_max_overshoot` (10 mm) ahead of the real motor position: it
+  stops and waits (`_limit_seek`). A sensor that switches before the slow
+  window is passed at full speed, the engine warns.
+* The owner guard and a toolhead activation never wait long (`M84` up to
+  2 min): they stop the background job, wait only for committed motion and
+  the operation fails (lane in error). On the U1 the wait before a pick is in
+  `cmd_SWITCH_EXTRUDER` (wrapped per extruder), `set_extruder` never raises.
 
 ## Status / what is open
 

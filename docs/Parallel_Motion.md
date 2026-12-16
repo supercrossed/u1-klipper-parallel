@@ -40,6 +40,7 @@ Good to know:
 * `STOP_ON_ENDSTOP` (homing) is not possible with `BG=1`. Home before the
   print.
 * `M84` waits until background moves are finished, at most 2 minutes.
+  Then it stops them.
 
 ## From the console, a macro or the print file
 
@@ -110,5 +111,7 @@ The result is the same with the Klipper of the U1 and with current Klipper:
 | all three at the same time | identical |
 | normal `MANUAL_STEPPER ... SYNC=0` | changed |
 
-`PARALLEL_MOTION_STATUS` shows every background motor. If `behind=` is not 0,
-the host computer was too slow. Please report it with your log.
+`PARALLEL_MOTION_STATUS` shows every background motor. `holds=` counts how
+often a seek stopped to wait for the motor (see `seek_max_overshoot`),
+`jumps=` how often the step generation jumped ahead by more than one piece.
+Both are normal.
