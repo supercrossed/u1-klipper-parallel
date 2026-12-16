@@ -538,7 +538,7 @@ class ParallelHead(object):
                 return
             self.heat_set = temp
         heater = self.get_extruder().get_heater()
-        cur, target = heater.get_temp(self.reactor.monotonic())
+        target = self.mgr.heater_target(heater)
         if target < temp or (lower and target > temp):
             self.mgr.set_heater_temp(heater, temp)
     def cool_to(self, temp):
@@ -548,7 +548,8 @@ class ParallelHead(object):
             self.heat_restore_fixed = True
             return
         heater = self.get_extruder().get_heater()
-        if heater.get_temp(self.reactor.monotonic())[1] > temp:
+        # Also a target that still waits for a heater slot
+        if self.mgr.heater_target(heater) > temp:
             self.mgr.set_heater_temp(heater, temp)
     def restore_heat(self, standby=None):
         """End of a background operation.  standby: temperature to wait at
@@ -1081,12 +1082,8 @@ class ParallelLanes(object):
             for head in mgr.heads.values():
                 if head.get_extruder().get_heater() is heater:
                     head.note_heater_request(temp)
-            room = mgr._make_heater_room(heater, temp)
-            try:
-                return orig(heater, *args, **kwargs)
-            finally:
-                if room is not None:
-                    mgr._park_heater(*room)
+            mgr._make_heater_room(heater, temp)
+            return orig(heater, *args, **kwargs)
         pheaters.set_temperature = set_temperature
         orig_off = getattr(pheaters, 'turn_off_all_heaters', None)
         if orig_off is None:
@@ -1140,6 +1137,10 @@ class ParallelLanes(object):
             self.own_heater_request = False
     def heat_is_deferred(self, heater):
         return heater in self.deferred_heat
+    def heater_target(self, heater):
+        """Target of a heater, or the higher one that waits for a slot."""
+        target = heater.get_temp(self.reactor.monotonic())[1]
+        return max(target, self.deferred_heat.get(heater, target))
     # Snapmaker U1: only max_heating_extruders nozzles heat at the same
     # time, the others wait in a queue.  Other Klipper: nothing to do.
     def _heater_slots(self):
@@ -1192,15 +1193,15 @@ class ParallelLanes(object):
         return eventtime + HEAT_RETRY_TIME
     def _make_heater_room(self, heater, temp):
         """The printing toolhead asks for heat and every slot is taken:
-        a background heater gives its slot back.  Returns what
-        _park_heater() needs afterwards, or None."""
+        a background heater gives its slot back.  Before the request:
+        the U1 waits for the temperature inside it (M109)."""
         slots = self._heater_slots()
         if slots is None:
-            return None
+            return
         maxn, active, pending = slots
         if self._heater_name(heater) != self._printing_heater_name() or \
            not self._needs_slot(heater, temp, active) or len(active) < maxn:
-            return None
+            return
         eventtime = self.reactor.monotonic()
         for bg, target in self.bg_targets.items():
             if self._heater_name(bg) not in active:
@@ -1209,16 +1210,17 @@ class ParallelLanes(object):
             if cur_target != target:
                 continue
             self._set_temperature(bg, 0.)   # leaves the active list
-            return bg, cur, target
-        return None
-    def _park_heater(self, bg, cur, target):
-        # Hold the temperature it has reached (needs no slot), heat on
-        # when a slot is free again
-        if self.printer.is_shutdown() or bg in self.deferred_heat:
+            # Hold the temperature it has reached.  Set on the heater
+            # itself: set_temperature() would take the free slot again.
+            bg.set_temp(min(cur, target))
+            del self.bg_targets[bg]
+            # Heat on when a slot is free again
+            self.deferred_heat[bg] = target
+            self.debug("%s gives its heater slot to the printing toolhead"
+                       % (self._heater_name(bg),))
+            self.reactor.update_timer(self.heat_timer,
+                                      eventtime + HEAT_RETRY_TIME)
             return
-        self._set_temperature(bg, cur)
-        self.bg_targets.pop(bg, None)
-        self.set_heater_temp(bg, target)
     def lookup_lane(self, name):
         lane = self.lanes.get(name)
         if lane is None:
@@ -2352,8 +2354,11 @@ class ParallelLanes(object):
         else:
             objs = list(self.lanes.values()) + list(self.heads.values())
         error = gcmd.get_int('ERROR', 1)
+        # One timeout for all of them
+        end = self.reactor.monotonic() + timeout
         for obj in objs:
-            if not self._wait_obj(obj, timeout):
+            left = max(end - self.reactor.monotonic(), 0.001)
+            if not self._wait_obj(obj, left):
                 msg = "Timeout waiting for %s" % (obj.op.name,)
                 if error:
                     raise gcmd.error(msg)

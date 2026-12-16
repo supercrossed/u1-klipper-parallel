@@ -187,8 +187,8 @@ next moves, or done at the end with `GCODE_AXIS=`.
   toolhead (`idle_unload: cut`) only the loading needs heat.
 * The U1 heats only two nozzles at the same time. A parked toolhead waits for
   its heat if the printing toolhead could need the second one. If the printing
-  toolhead needs heat and both are in use, a parked toolhead stops heating
-  until it is free again.
+  toolhead needs heat and both are in use, a parked toolhead stays at the
+  temperature it has reached. It heats on when a nozzle is free again.
 * A tool change that fails stops the print. The U1 pauses it instead: fix the
   cause (`PARALLEL_STATUS` shows it), then `RESUME` runs the tool change again.
   A background job that fails does not stop the print, the tool change tries

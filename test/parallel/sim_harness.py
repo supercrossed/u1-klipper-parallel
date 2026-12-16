@@ -216,20 +216,34 @@ class FakeU1Heaters(FakeHeaters):
     def _remove_pending(self, name):
         self.pending_extruders = [(n, t) for n, t in self.pending_extruders
                                   if n != name]
+    def _wait_for_temperature(self, heater):
+        # M109: like PrinterHeaters._wait_for_temperature(), check_busy()
+        eventtime = self.reactor.monotonic()
+        while not self.printer.is_shutdown():
+            cur, target = heater.get_temp(eventtime)
+            if abs(target - cur) <= self.DELTA:
+                break
+            eventtime = self.reactor.pause(eventtime + 1.)
     def set_temperature(self, heater, temp, wait=False):
         name = heater.get_name()
         if temp > 0:
             if name in self.active_heating_extruders:
                 heater.set_temp(temp)
+                if wait:
+                    self._wait_for_temperature(heater)
             elif len(self.active_heating_extruders) < \
                     self.max_heating_extruders:
                 self.active_heating_extruders.append(name)
                 heater.set_temp(temp)
+                if wait:
+                    self._wait_for_temperature(heater)
             else:
                 cur = heater.get_temp(self.reactor.monotonic())[0]
                 if cur + self.DELTA >= temp:
                     self._remove_pending(name)
                     heater.set_temp(temp)
+                    if wait:
+                        self._wait_for_temperature(heater)
                     return
                 for i, (n, t) in enumerate(self.pending_extruders):
                     if n == name:
@@ -239,6 +253,9 @@ class FakeU1Heaters(FakeHeaters):
                     self.pending_extruders.append((name, temp))
                 if wait:
                     while (name, temp) in self.pending_extruders:
+                        self.reactor.pause(self.reactor.monotonic() + 0.2)
+                    while name in self.active_heating_extruders:
+                        self._wait_for_temperature(heater)
                         self.reactor.pause(self.reactor.monotonic() + 0.2)
         else:
             if name in self.active_heating_extruders:

@@ -35,7 +35,7 @@ See [Move a motor mid-print](Parallel_Motion.md) for examples.
 | `PARALLEL_SET_SEQUENCE SEQ=<0,4,1,...> [PREPARE=1]` | all tool changes of the print. The slicer script writes it |
 | `PARALLEL_CUT` | cut the filament in the active toolhead now (runs `leave_gcode`). It has to be picked up. The toolhead can then be unloaded cold while it is parked. Normally this happens by itself, see `idle_unload: cut` |
 | `PARALLEL_SYNC_MMU` | tell Happy Hare what is loaded (AFC is always told at once). The print end and cancel macros call it |
-| `PARALLEL_WAIT [T=\|LANE=\|HEAD=] [TIMEOUT=] [ERROR=1]` | wait for one T number, lane or toolhead, or for all. A timeout is an error, with `ERROR=0` only a message |
+| `PARALLEL_WAIT [T=\|LANE=\|HEAD=] [TIMEOUT=] [ERROR=1]` | wait for one T number, lane or toolhead, or for all. `TIMEOUT` is for all of them together. A timeout is an error, with `ERROR=0` only a message |
 | `PARALLEL_CANCEL` | stop all lanes and forget the plan |
 | `PARALLEL_CANCEL PLAN=1` | only forget the plan, running work is finished |
 | `PARALLEL_STATUS` | toolheads, lanes, T numbers, plan, number of fast changes. `(cut)` behind a lane: its filament is cut and can be pulled out cold. `(not in the gears yet)`: the preload ended too early, the next one or the tool change finishes it |

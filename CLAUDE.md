@@ -275,8 +275,10 @@ and waits return immediately). Use the simulation harness for those.
 * The U1 heats only `max_heating_extruders` (2) nozzles at the same time, the
   others wait in `pending_extruders`. Background heat waits in
   `mgr.deferred_heat` so a slot stays free for the printing toolhead
-  (`_must_defer_heat`, `_make_heater_room`). `sim_harness.FakeU1Heaters` is the
-  stand-in.
+  (`_must_defer_heat`, `_make_heater_room`). `_make_heater_room` runs before
+  the request, because M109 waits inside `set_temperature`. A deferred target
+  counts as the target (`heater_target`), so cooling cancels it.
+  `sim_harness.FakeU1Heaters` is the stand-in (it also waits like M109).
 * Stock macros that move filament by themselves: `SM_PRINT_AUTO_FEED`,
   `SM_PRINT_FLOW_CALIBRATE`, `SM_PRINT_PREEXTRUDE_FILAMENT` (once per tool and
   print, also called by `_PARALLEL_ARRIVAL` with `PREEXTRUDE_INDEX`, the index

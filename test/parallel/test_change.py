@@ -75,6 +75,21 @@ class WaitTest(unittest.TestCase):
         sim.run(printer, main)
         self.assertTrue(any('Timeout waiting for stage b0' in r
                             for r in printer.gcode.responses))
+    def test_one_timeout_for_all(self):
+        # b0 needs about 7 s, b1 much longer: TIMEOUT is not applied to
+        # each of them
+        printer, mgr, path, bgs = two_heads(
+            lane_extra={'b0': {'speed': '100'}, 'b1': {'speed': '5'}})
+        def main(p):
+            mgr.stage_lane(mgr.lanes['b0'])
+            mgr.stage_lane(mgr.lanes['b1'])
+            start = printer.reactor.monotonic()
+            mgr.cmd_PARALLEL_WAIT(Gcmd(TIMEOUT=10, ERROR=0))
+            return printer.reactor.monotonic() - start
+        elapsed = sim.run(printer, main)
+        self.assertAlmostEqual(elapsed, 10., delta=0.5)
+        self.assertTrue(any('Timeout waiting for stage b1' in r
+                            for r in printer.gcode.responses))
 
 class PrintEndMacroTest(unittest.TestCase):
     """_PRINT_END_PARALLEL runs before the end G-code of the printer"""
@@ -191,6 +206,58 @@ class U1HeaterQueueTest(unittest.TestCase):
         op = sim.run(printer, main, timeout=3000.)
         self.assertIsNone(op.error)
         self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
+    def test_slot_given_back_during_m109(self):
+        # The U1 waits for the temperature inside set_temperature(): the
+        # background heater holds its temperature during that time and
+        # its heat waits (and so does the timeout of the operation)
+        printer, mgr = self.build()
+        pheaters = printer.objects['heaters']
+        printing = printer.objects['extruder'].heater
+        other = printer.objects['extruder2'].heater
+        bg = printer.objects['extruder1'].heater
+        targets = []
+        def sample(eventtime):
+            targets.append((bg.target, bg in mgr.deferred_heat))
+            return eventtime + 0.25
+        def main(p):
+            op = mgr.prepare(4)
+            watch_phase(p, op, 'heat for unload')
+            sim.sleep(p, 1.)
+            pheaters.set_temperature(other, 200.)
+            timer = p.reactor.register_timer(sample, p.reactor.NOW)
+            pheaters.set_temperature(printing, 250., True)
+            p.reactor.unregister_timer(timer)
+            self.assertAlmostEqual(printing.get_temp(
+                p.reactor.monotonic())[0], 250., delta=2.)
+            op.wait()
+            return op
+        op = sim.run(printer, main, timeout=3000.)
+        self.assertIsNone(op.error)
+        self.assertTrue(targets)
+        held = [t for t, deferred in targets if deferred]
+        self.assertTrue(held)
+        self.assertGreater(min(held), 25.)
+        self.assertEqual(mgr.heads['extruder1'].loaded_lane.name, 'b1')
+        self.assertEqual(mgr.deferred_heat, {})
+    def test_cool_down_cancels_deferred_heat(self):
+        # A preheat that still waits for a slot is dropped: it must not
+        # heat the toolhead later
+        printer, mgr = self.build()
+        pheaters = printer.objects['heaters']
+        other = printer.objects['extruder2'].heater
+        bg = printer.objects['extruder1'].heater
+        def main(p):
+            pheaters.set_temperature(other, 200.)
+            mgr.heads['extruder1'].request_temp(230.)
+            self.assertEqual(mgr.deferred_heat.get(bg), 230.)
+            # A lower request does not lower the waiting one
+            mgr.heads['extruder1'].request_temp(200.)
+            self.assertEqual(mgr.deferred_heat.get(bg), 230.)
+            mgr.heads['extruder1'].cool_to(0.)
+            self.assertNotIn(bg, mgr.deferred_heat)
+            sim.sleep(p, 30.)
+        sim.run(printer, main, timeout=3000.)
+        self.assertEqual(bg.target, 0.)
     def test_current_klipper_unchanged(self):
         printer, mgr, path, bgs = two_heads()
         self.assertIsNone(mgr._heater_slots())
