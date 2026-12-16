@@ -134,7 +134,7 @@ NAME is usually the extruder section name.
 | `staged_offset` | 0 | stop this far past (+) / before (−) the staged sensor |
 | `load_distance` | 100 | staged → toolhead sensor |
 | `toolhead_offset` | 0 | continue this far past the toolhead sensor |
-| `park_extra` | 0 | extra retract when parking |
+| `park_extra` | 0 | extra retract when parking. Not used for an AFC lane on `hub: direct`: it stays on its load switch |
 | `retries` / `retry_backoff` | 2 / 20 | staging retries and back-off distance |
 | `sync_when_loaded` | False | sync a `stepper` lane to its toolhead extruder while that toolhead prints |
 | `release_when_loaded` | True | motor off after loading, so the extruder can pull the filament freely |

@@ -200,7 +200,7 @@ AFC's `CHANGE_TOOL` is not used then. What it did and what does it now:
 | AFC | Now |
 |---|---|
 | unload and load of the lane | Klipper Parallel, in the background on a parked toolhead |
-| `POOP`, `KICK`, `WIPE` | the purge of Klipper Parallel (`variable_purge` in `user/variables.cfg`), or your macros in `user/hooks.cfg` |
+| `AFC_POOP`, `AFC_KICK`, `AFC_BRUSH` (its `poop_cmd`, `kick_cmd`, `wipe_cmd`) | the purge of Klipper Parallel (`variable_purge` in `user/variables.cfg`), or your macros in `user/hooks.cfg` |
 | tip forming or cut (`AFC_CUT`) | `_PARALLEL_USER_TIP` in `user/hooks.cfg`. Call `AFC_CUT` there |
 | park the toolhead | the U1 toolhead swap |
 | temperatures of the next and the old toolhead | `[parallel_material]` and the temperatures of the slicer |

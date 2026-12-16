@@ -1623,9 +1623,14 @@ class ParallelLanes(object):
                 dist = travel if travel > 0. else \
                     max(0., self._staged_point(lane) - lane.rest_offset)
             op.set_phase("park")
+            # A negative clear_dist (AFC hub: direct) moves back onto the
+            # switch: park_extra would pull the filament off it again
+            extra = lane.park_extra
+            if clear_dist is not None and clear_dist < 0.:
+                extra = 0.
             start = lane.motor.get_position()
             try:
-                self._lane_move(op, lane, -(dist + lane.park_extra))
+                self._lane_move(op, lane, -(dist + extra))
             finally:
                 if from_loaded and \
                    start - lane.motor.get_position() >= in_head:

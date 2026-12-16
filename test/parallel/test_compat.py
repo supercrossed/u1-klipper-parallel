@@ -542,11 +542,12 @@ class AfcTest(unittest.TestCase):
         self.assertEqual(path.tip('l0'), 0.)
         self.assertEqual(mgr.lanes['l0'].state, pl.LANE_PARKED)
         self.assertFalse(fw['hub'].state)
-    def park_by_switch(self, rest, **kw):
+    def park_by_switch(self, rest, park_extra=0., **kw):
         """Stage blind, then park: it has to end where AFC parks"""
         printer, mgr, path, fw = self.build(
             lane_opts={'staged_distance': '100', 'stage_only': '0',
-                       'speed': '100', 'accel': '1000'}, **kw)
+                       'speed': '100', 'accel': '1000',
+                       'park_extra': str(park_extra)}, **kw)
         lane = mgr.lanes['l0']
         path.lanes['l0']['tip0'] = rest     # not where AFC left it
         def main(p):
@@ -575,6 +576,14 @@ class AfcTest(unittest.TestCase):
             tip, fw = self.park_by_switch(rest, direct=True)
             self.assertAlmostEqual(tip, -SWITCH + 5., delta=1.5)
             self.assertTrue(fw['l0'].raw_load_state)
+    def test_park_extra_on_a_direct_hub(self):
+        # park_extra would pull it off the switch: not used there
+        tip, fw = self.park_by_switch(0., park_extra=10., direct=True)
+        self.assertAlmostEqual(tip, -SWITCH + 5., delta=1.5)
+        self.assertTrue(fw['l0'].raw_load_state)
+        # Behind the switch of a virtual hub it is still added
+        tip, fw = self.park_by_switch(0., park_extra=10., virtual=True)
+        self.assertAlmostEqual(tip, SWITCH - 15., delta=1.5)
     def test_park_from_the_toolhead_on_a_virtual_hub(self):
         lanes = [('l0', 'extruder', [0], 'loaded'),
                  ('l1', 'extruder1', [1], 'parked'),

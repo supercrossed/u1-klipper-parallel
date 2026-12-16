@@ -23,8 +23,12 @@ STUBS = {
     'AFC_hub.py': """
 class Hub:
     def __init__(self, config):
-        config.get('switch_pin')
+        self.switch_pin = config.get('switch_pin')
+        # As in AFC: an EMU hub is only "any load switch is pressed"
+        self.hub_clear_move_dis = 5. if self.is_virtual_pin() else 65.
         self.state = False
+    def is_virtual_pin(self):
+        return self.switch_pin == 'virtual'
     def get_status(self, eventtime):
         return {'state': self.state}
 def load_config_prefix(config):
@@ -41,6 +45,15 @@ def load_config_prefix(config):
     res.set_tool_unloaded = lambda gcmd: set_loaded(False)
     res.prep_state = True           # filament in the lane
     res.raw_load_state = False      # behind its load switch
+    res.long_moves_accel = 120.     # AFC's default on the EMU
+    res.is_direct_hub = lambda: False
+    hub = config.get('hub', None)
+    res.hub_obj = None
+    def connect():
+        if hub is not None:
+            res.hub_obj = printer.lookup_object('AFC_hub ' + hub)
+    printer = config.get_printer()
+    printer.register_event_handler('klippy:connect', connect)
     return res
 """,
     'fake_sensor.py': """
@@ -61,6 +74,19 @@ class Sensor:
 def load_config(config):
     return Sensor(config)
 """}
+# What Klipper Parallel made of the AFC lanes after klippy:ready
+STUBS['afc_check.py'] = """
+def load_config(config):
+    printer = config.get_printer()
+    def cmd(gcmd):
+        mgr = printer.lookup_object('parallel_lanes')
+        for name in mgr.lane_order:
+            lane = mgr.lanes[name]
+            gcmd.respond_info('CHECK %s %.0f %.0f %.0f %.0f' % (
+                name, mgr._staged_point(lane), mgr._sensor_distance(lane),
+                lane.accel, lane.motor.accel))
+    printer.lookup_object('gcode').register_command('AFC_CHECK', cmd)
+"""
 # In batch mode every extruder counts as hot enough
 STUBS['cold_heater.py'] = """
 def load_config(config):
@@ -342,8 +368,10 @@ class Tester(object):
         for i in range(4):
             cfg.append(PICK % ('PICK_EXTRUDER%s' % (i or '',), i or ''))
         if layout == 'u1-afc-emu':
+            # The EMU's hub is virtual
+            cfg.append('[AFC_hub emu]\nswitch_pin: virtual\n[afc_check]')
             cfg += [STEPPER % ('AFC_stepper lane%d' % (i + 1,), i, i, i)
-                    for i in range(5)]
+                    + 'hub: emu\n' for i in range(5)]
         if layout == 'u1-afc':
             cfg += ['[AFC_hub Turtle_%d]\nswitch_pin: PA0' % (i,) for i in (1, 2)]
             cfg += [STEPPER % ('AFC_stepper lane%d' % (i + 1,), i, i, i)
@@ -563,6 +591,14 @@ def main():
                       ['G28', 'PARALLEL_CUT', 'SHOW_TARGET'], mcus,
                       r'(?s)^(?!.*Traceback|.*Unknown command)'
                       r'.*CUT AT [12]\d\d\..*HEATER BACK AT 0\.')
+            if layout == 'u1-afc-emu':
+                # Each lane stages from its own load switch: 5 mm
+                # (hub_clear_move_dis) + staged_offset 100, AFC's accel
+                t.run(layout + ' (virtual hub)', t.prepare(layout, mode),
+                      ['AFC_CHECK'], mcus,
+                      r'(?s)^(?!.*Traceback|.*Unknown command)'
+                      + ''.join(r'.*CHECK lane%d 105 5 120 120' % (i,)
+                                for i in range(1, 6)))
             if layout == 'u1-afc':
                 t.run(layout + ' (AFC changes the tools)', t.prepare(layout),
                       BEGIN + ['PARALLEL_TOOL_CHANGE T=0'], mcus,

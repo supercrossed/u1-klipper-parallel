@@ -145,6 +145,7 @@ which `tool_changes` you need.
 | `u1-steppers.cfg` | own lane motors, two per toolhead = 8 colours |
 | `u1-native-plus-stepper.cfg` | U1 feeders plus one lane motor per toolhead = 8 colours |
 | `u1-afc.cfg` | AFC (Box Turtle and others), see [AFC and Happy Hare](Parallel_AFC_HappyHare.md) |
+| `u1-afc-emu.cfg` | AFC with an EMU (virtual hub): 5 lanes, two on toolhead 0, one on each other toolhead, see [AFC with an EMU](Parallel_AFC_HappyHare.md#afc-with-an-emu-virtual-hub) |
 | `u1-happy-hare.cfg` | Happy Hare does the tool changes, experimental, see the same page |
 | `u1-emu.cfg` | one MMU with Happy Hare (EMU) on toolhead 1, one spool on each other toolhead = 7 colours, experimental, [see here](Parallel_AFC_HappyHare.md#one-mmu-on-one-toolhead-with-a-filament-cutter) |
 
