@@ -185,6 +185,14 @@ next moves, or done at the end with `GCODE_AXIS=`.
 
 * Unloading and loading **heats the parked toolhead**. With a cutter in the
   toolhead (`idle_unload: cut`) only the loading needs heat.
+* The U1 heats only two nozzles at the same time. A parked toolhead waits for
+  its heat if the printing toolhead could need the second one. If the printing
+  toolhead needs heat and both are in use, a parked toolhead stops heating
+  until it is free again.
+* A tool change that fails stops the print. The U1 pauses it instead: fix the
+  cause (`PARALLEL_STATUS` shows it), then `RESUME` runs the tool change again.
+  A background job that fails does not stop the print, the tool change tries
+  it again.
 * The U1 pauses the print if any toolhead runs out of filament. That check is
   off for a parked toolhead, but only while Klipper Parallel works on it.
 * A lane with a staged sensor stops at the sensor. Without one, only the

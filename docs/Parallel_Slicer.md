@@ -226,6 +226,10 @@ _PRINT_END_PARALLEL
 PRINT_END
 ```
 
+If a lane still moves, `_PRINT_END_PARALLEL` first lifts the nozzle 5 mm and
+retracts 2 mm. Then it waits for the lane, at most 2 minutes. A lane that
+still moves after that is not parked.
+
 Also put `_CANCEL_PRINT_PARALLEL` into your `CANCEL_PRINT` macro.
 
 **B: AFC does the tool changes**
@@ -392,7 +396,7 @@ Try it with the [multicolour cube](Parallel_Test_Cube.md).
 
 | Option | Default | Meaning |
 |---|---|---|
-| `--replace-t` | off | `T<n>` becomes `PARALLEL_TOOL_CHANGE T=<n>` |
+| `--replace-t` | off | `T<n>` becomes `PARALLEL_TOOL_CHANGE T=<n>`. Parameters stay, for example `PURGE_LENGTH=` |
 | `--lookahead N` | 1 | preload the next N lanes after each change. One per toolhead, if the script knows your lanes (`--printer-cfg`) |
 | `--lead-time S` | 0 | preload S seconds before the change. `preload_lead_time` in `materials.cfg` is the better choice |
 | `--no-materials` | | do not send filament types and temperatures |

@@ -474,7 +474,9 @@ def test_slicer_gcode(t):
             start[name] = slicer_gcode('u1-%s-start.gcode' % (name,),
                                        curr_bed_type=plate)
             u1_commands(start[name])
-    commands = u1_commands(start['parallel']) + ['SM_PRINT_AUTO_FEED']
+    # SM_PRINT_PREEXTRUDE_FILAMENT: called by _PARALLEL_PRIME_FIRST
+    commands = u1_commands(start['parallel']) + [
+        'SM_PRINT_AUTO_FEED', 'SM_PRINT_PREEXTRUDE_FILAMENT']
     cfg = t.prepare('u1-emu', 'parallel', ''.join(
         '[gcode_macro %s]\ngcode:\n' % (cmd,) +
         ('    {action_respond_info("PREEXTRUDE " + params.INDEX)}\n' if 'PREEXT' in cmd else '')
@@ -504,11 +506,11 @@ def run_slicer_gcode(t, name, cfg, start):
         lines = f.read().splitlines()
     assert any('SEQ=1,0,1 ' in l for l in lines), "wrong tool order"
     # Head 1 and then head 0 are primed once, by the U1's own command.  The
-    # second "1" is the line of the start G-code (the U1 ignores it)
+    # start G-code does not prime head 1 again (_PARALLEL_PRIME_FIRST)
     t.run(name, cfg, ['_PRINT_START_PARALLEL', loaded('gate0')]
           + lines + END, ['addon'],
           r'(?s)^(?!.*Unknown command|.*Traceback).*PREEXTRUDE 1\b'
-          r'.*PREEXTRUDE 1\b.*PREEXTRUDE 0\b(?!.*PREEXTRUDE)')
+          r'(?!.*PREEXTRUDE 1\b).*PREEXTRUDE 0\b(?!.*PREEXTRUDE)')
 
 def main():
     ap = argparse.ArgumentParser()

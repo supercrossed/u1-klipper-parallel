@@ -45,6 +45,11 @@ POLL_TIME = 0.050
 STOP_TIMEOUT = 10.
 PRESS_TIME = 1.         # the extruder starts this much after its command
 START_SLACK = 0.050     # lets both motors of a combined move start together
+HEAT_RETRY_TIME = 1.    # background heat that waits for a free heater slot
+# Snapmaker U1: a heater within this of its target needs no slot
+# (INACTIVE_EXTRUDER_TEMP_DELTA of heaters.py)
+HEAT_SLOT_DELTA = 2.
+DEFAULT_TIP_MOVES = "-2:30, 1:10, -4:40"
 
 # Characters that would end a quoted G-Code parameter or the command
 UNSAFE_PARAM_R = re.compile(r'["\';#*\r\n]')
@@ -325,6 +330,24 @@ class LaneOp(object):
 # Head (physical toolhead)
 ######################################################################
 
+def parse_tip_moves(config, text):
+    """'mm:speed, mm:speed, ...' -> [(mm, speed), ...]"""
+    moves = []
+    for item in text.split(','):
+        item = item.strip()
+        if not item:
+            continue
+        try:
+            dist, speed = [float(v) for v in item.split(':')]
+        except ValueError:
+            dist = speed = None
+        if speed is None or speed <= 0.:
+            raise config.error(
+                "Option 'idle_unload_tip_moves' in section '%s' has to be a"
+                " list of mm:speed, not '%s'" % (config.get_name(), item))
+        moves.append((dist, speed))
+    return moves
+
 class ParallelHead(object):
     def __init__(self, config, mgr):
         self.printer = config.get_printer()
@@ -349,6 +372,8 @@ class ParallelHead(object):
                                                     60., minval=0.)
         self.idle_unload_speed = config.getfloat('idle_unload_speed', 15.,
                                                  above=0.)
+        self.idle_unload_tip_moves = parse_tip_moves(config, config.get(
+            'idle_unload_tip_moves', DEFAULT_TIP_MOVES))
         self.idle_load_temp = config.getfloat('idle_load_temp', 0., minval=0.)
         self.grip_distance = config.getfloat('grip_distance', 20., minval=0.)
         self.grip_speed = config.getfloat('grip_speed', 5., above=0.)
@@ -459,6 +484,9 @@ class ParallelHead(object):
                 cur, target = heater.get_temp(eventtime)
                 if cur >= temp - self.temp_tolerance:
                     return
+                if self.mgr.heat_is_deferred(heater):
+                    # U1: waits for a free heater slot, not heating yet
+                    end = eventtime + self.heat_timeout
                 if eventtime > end:
                     raise LaneError("%s: heat timeout (%.1f/%.1f)"
                                     % (self.name, cur, temp))
@@ -765,10 +793,18 @@ class ParallelLanes(object):
         self.sequence_callbacks = []
         self.materials = parallel_material.MaterialPlanner(self)
         self.own_heater_request = False
+        # U1 heater queue: background targets that wait for a free slot,
+        # and the targets that background operations have set
+        self.deferred_heat = {}
+        self.bg_targets = {}
+        self.heat_timer = self.reactor.register_timer(self._retry_heat)
         self.save_timer = self.reactor.register_timer(self._save_state)
         self.tool_map = {}
         self.sequence = []
         self.seq_index = -1
+        self.plan_file = ""         # print file of the sequence
+        self.saved_plan = None      # plan of an interrupted print
+        self.purge_length = None    # (tool, mm) of PARALLEL_TOOL_CHANGE
         self.current_tool = None
         self.last_error = ""
         self.ops_completed = 0
@@ -955,6 +991,9 @@ class ParallelLanes(object):
                     head.pulled = None if pulled is None else float(pulled)
                 material, temp = st.get('residue', ("", 0.))
                 head.residue = (str(material), float(temp))
+            plan = saved.get('plan')
+            if isinstance(plan, dict) and plan.get('sequence'):
+                self.saved_plan = plan
         except Exception:
             logging.exception("parallel_lanes: unable to read %s", path)
         return held
@@ -976,7 +1015,8 @@ class ParallelLanes(object):
                           'loaded_lane': (None if h.loaded_lane is None
                                           else h.loaded_lane.name),
                           'pulled': h.pulled, 'residue': h.residue}
-                      for n, h in self.heads.items()}}, indent=1)
+                      for n, h in self.heads.items()},
+            'plan': self._plan_data()}, indent=1)
         try:
             tmp = self.state_file + ".tmp"
             with open(tmp, 'w') as f:
@@ -986,6 +1026,45 @@ class ParallelLanes(object):
             logging.exception("parallel_lanes: unable to write %s",
                               self.state_file)
         return self.reactor.NEVER
+    # The tool plan survives a power loss / restart for the same file
+    def _print_file(self):
+        ps = self.printer.lookup_object('print_stats', None)
+        return str(getattr(ps, 'filename', "") or "")
+    def _plan_data(self):
+        if not self.sequence:
+            return None
+        return {'file': self.plan_file, 'sequence': list(self.sequence),
+                'index': self.seq_index,
+                'materials': {str(t): dict(info) for t, info
+                              in self.materials.tools.items()}}
+    def _restore_plan(self):
+        plan, self.saved_plan = self.saved_plan, None
+        if plan is None or self.sequence or not plan.get('file') or \
+           plan.get('file') != self._print_file():
+            return
+        try:
+            seq = [int(t) for t in plan['sequence']]
+            index = min(int(plan.get('index', -1)), len(seq) - 1)
+            tools = {int(t): dict(info) for t, info
+                     in plan.get('materials', {}).items()}
+        except (TypeError, ValueError, AttributeError):
+            logging.exception("parallel_lanes: saved plan")
+            return
+        self.sequence, self.seq_index = seq, index
+        self.plan_file = plan['file']
+        for t, info in tools.items():
+            self.materials.tools.setdefault(t, info)
+        self._note_tools(self.sequence)
+        self.respond("parallel: tool plan of %s restored (change %d of %d)"
+                     % (self.plan_file, index + 1, len(seq)))
+    def _force_power_loss_snapshot(self):
+        # Snapmaker U1: power loss recovery picks up the toolhead of its
+        # last snapshot.  Take one after this line, not only every n lines.
+        vsd = self.printer.lookup_object('virtual_sdcard', None)
+        lines = getattr(vsd, 'lines', None)
+        if lines is not None and \
+           getattr(vsd, 'pl_next_save_line', None) is not None:
+            vsd.pl_next_save_line = min(vsd.pl_next_save_line, lines)
     # Heater requests that do not come from a background operation
     def _watch_heaters(self):
         pheaters = self.printer.lookup_object('heaters', None)
@@ -994,12 +1073,20 @@ class ParallelLanes(object):
             return
         mgr = self
         def set_temperature(heater, *args, **kwargs):
-            if not mgr.own_heater_request:
-                for head in mgr.heads.values():
-                    if head.get_extruder().get_heater() is heater:
-                        head.note_heater_request(
-                            args[0] if args else kwargs.get('temp', 0.))
-            return orig(heater, *args, **kwargs)
+            if mgr.own_heater_request:
+                return orig(heater, *args, **kwargs)
+            temp = args[0] if args else kwargs.get('temp', 0.)
+            mgr.deferred_heat.pop(heater, None)
+            mgr.bg_targets.pop(heater, None)
+            for head in mgr.heads.values():
+                if head.get_extruder().get_heater() is heater:
+                    head.note_heater_request(temp)
+            room = mgr._make_heater_room(heater, temp)
+            try:
+                return orig(heater, *args, **kwargs)
+            finally:
+                if room is not None:
+                    mgr._park_heater(*room)
         pheaters.set_temperature = set_temperature
         orig_off = getattr(pheaters, 'turn_off_all_heaters', None)
         if orig_off is None:
@@ -1008,6 +1095,8 @@ class ParallelLanes(object):
             # End of a print, idle timeout: no preheating after that, and
             # an operation that still runs goes on without heat
             mgr.materials.note_heaters_off()
+            mgr.deferred_heat.clear()
+            mgr.bg_targets.clear()
             for head in mgr.heads.values():
                 head.note_heaters_off()
             return orig_off(*args, **kwargs)
@@ -1024,14 +1113,112 @@ class ParallelLanes(object):
         logging.info("parallel_lanes: %s", msg)
         self.gcode.respond_info(msg)
     def set_heater_temp(self, heater, temp):
+        """Heater target of a background operation (never waits)."""
         if self.printer.is_shutdown():
             return
+        self.deferred_heat.pop(heater, None)
+        if self._must_defer_heat(heater, temp):
+            # U1: the heater of the printing toolhead must never wait for
+            # a slot that background heat uses
+            self.deferred_heat[heater] = temp
+            self.debug("%s waits for a free heater slot (%.0f)"
+                       % (self._heater_name(heater), temp))
+            self.reactor.update_timer(self.heat_timer, self.reactor.monotonic()
+                                      + HEAT_RETRY_TIME)
+            return
+        self._set_temperature(heater, temp)
+        if temp > 0.:
+            self.bg_targets[heater] = temp
+        else:
+            self.bg_targets.pop(heater, None)
+    def _set_temperature(self, heater, temp):
         pheaters = self.printer.lookup_object('heaters')
         self.own_heater_request = True
         try:
             pheaters.set_temperature(heater, temp, False)
         finally:
             self.own_heater_request = False
+    def heat_is_deferred(self, heater):
+        return heater in self.deferred_heat
+    # Snapmaker U1: only max_heating_extruders nozzles heat at the same
+    # time, the others wait in a queue.  Other Klipper: nothing to do.
+    def _heater_slots(self):
+        pheaters = self.printer.lookup_object('heaters', None)
+        maxn = getattr(pheaters, 'max_heating_extruders', None)
+        active = getattr(pheaters, 'active_heating_extruders', None)
+        pending = getattr(pheaters, 'pending_extruders', None)
+        if maxn is None or active is None or pending is None:
+            return None
+        return maxn, active, pending
+    def _heater_name(self, heater):
+        get_name = getattr(heater, 'get_name', None)
+        return get_name() if get_name is not None else \
+            getattr(heater, 'name', "")
+    def _printing_heater_name(self):
+        head = self.active_head()
+        if head is None:
+            return None
+        return self._heater_name(head.get_extruder().get_heater())
+    def _needs_slot(self, heater, temp, active):
+        name = self._heater_name(heater)
+        if temp <= 0. or name in active or not name.startswith('extruder'):
+            return False
+        cur = heater.get_temp(self.reactor.monotonic())[0]
+        return cur + HEAT_SLOT_DELTA < temp
+    def _must_defer_heat(self, heater, temp):
+        slots = self._heater_slots()
+        if slots is None:
+            return False
+        maxn, active, pending = slots
+        printing = self._printing_heater_name()
+        if self._heater_name(heater) == printing or \
+           not self._needs_slot(heater, temp, active):
+            return False
+        if pending:
+            return True         # somebody else waits already
+        others = [n for n in active if n != printing]
+        return len(others) >= maxn - 1
+    def _retry_heat(self, eventtime):
+        # Timer: must not pause
+        for heater, temp in list(self.deferred_heat.items()):
+            if self.printer.is_shutdown():
+                self.deferred_heat.clear()
+                break
+            if not self._must_defer_heat(heater, temp):
+                del self.deferred_heat[heater]
+                self.set_heater_temp(heater, temp)
+        if not self.deferred_heat:
+            return self.reactor.NEVER
+        return eventtime + HEAT_RETRY_TIME
+    def _make_heater_room(self, heater, temp):
+        """The printing toolhead asks for heat and every slot is taken:
+        a background heater gives its slot back.  Returns what
+        _park_heater() needs afterwards, or None."""
+        slots = self._heater_slots()
+        if slots is None:
+            return None
+        maxn, active, pending = slots
+        if self._heater_name(heater) != self._printing_heater_name() or \
+           not self._needs_slot(heater, temp, active) or len(active) < maxn:
+            return None
+        eventtime = self.reactor.monotonic()
+        for bg, target in self.bg_targets.items():
+            if self._heater_name(bg) not in active:
+                continue
+            cur, cur_target = bg.get_temp(eventtime)
+            if cur_target != target:
+                continue
+            self._set_temperature(bg, 0.)   # leaves the active list
+            return bg, cur, target
+        return None
+    def _park_heater(self, bg, cur, target):
+        # Hold the temperature it has reached (needs no slot), heat on
+        # when a slot is free again
+        if self.printer.is_shutdown() or bg in self.deferred_heat:
+            return
+        self._set_temperature(bg, cur)
+        self.bg_targets.pop(bg, None)
+        self.set_heater_temp(bg, target)
     def lookup_lane(self, name):
         lane = self.lanes.get(name)
         if lane is None:
@@ -1574,22 +1761,31 @@ class ParallelLanes(object):
         temp = v(old, 'unload_temp', head.idle_unload_temp)
         distance = v(old, 'unload_distance', head.idle_unload_distance)
         speed = v(old, 'unload_speed', head.idle_unload_speed)
-        if head.idle_unload == 'retract' and temp and gripped:
+        hot = head.idle_unload == 'retract' and gripped
+        if hot and temp:
             op.set_phase("heat for unload")
             head.heat_and_wait(op, temp)
-        op.set_phase("extruder retract")
+        # Tip shaping, not again for the rest of an aborted unload
+        tip = head.idle_unload_tip_moves if hot and not head.pulled else []
         old.in_path = True
         op.begin_lane(old)
         lease = head.get_lease()
         start = lease.total_moved
-        rest = max(0., distance - head.pulled)
-        try:
+        def move(dist, speed):
             if can_retract:
-                # Lane and extruder pull together, otherwise the holding
+                # Lane and extruder move together, otherwise the holding
                 # lane motor would make the filament buckle
-                self._combined_move(op, head, old, -rest, speed)
+                self._combined_move(op, head, old, dist, speed)
             else:
-                self._extruder_move(op, head, -rest, speed)
+                self._extruder_move(op, head, dist, speed)
+        try:
+            for dist, tip_speed in tip:
+                op.set_phase("tip shaping")
+                move(dist, tip_speed)
+            op.set_phase("extruder retract")
+            rest = max(0., distance - head.pulled
+                       - (start - lease.total_moved))
+            move(-rest, speed)
         except (OpCancelled, LaneError):
             head.pulled += start - lease.total_moved
             self.request_save()
@@ -1698,6 +1894,19 @@ class ParallelLanes(object):
             lane.synced = False
     # Tool change (G-Code command context - blocking is allowed here)
     def change_tool(self, tool, gcmd=None):
+        if not self.sequence and self.saved_plan is not None:
+            self._restore_plan()
+        purge = None
+        if gcmd is not None:
+            purge = gcmd.get_float('PURGE_LENGTH', None)
+        self.purge_length = None
+        if purge is not None and purge >= 0.:
+            self.purge_length = (tool, purge)
+        try:
+            return self._change_tool(tool)
+        finally:
+            self.purge_length = None
+    def _change_tool(self, tool):
         lane = self.lane_for_tool(tool)
         head = lane.head
         if lane.stage_only:
@@ -1728,6 +1937,7 @@ class ParallelLanes(object):
             result = self._change_other_head(head, lane, tool)
         self.current_tool = tool
         self._advance_sequence(tool)
+        self._force_power_loss_snapshot()
         if self.auto_prepare:
             self.prepare_next()
         return result
@@ -1767,9 +1977,29 @@ class ParallelLanes(object):
                'EXTRUDER': head.extruder_name, 'LANE': lane.name,
                'OLD_LANE': old.name if old is not None else "",
                'NEW_LANE': int(head.needs_prime),
-               'GRIP_DISTANCE': self._grip_distance(head, lane)}
+               'GRIP_DISTANCE': self._grip_distance(head, lane),
+               'PREEXTRUDE_INDEX': self._u1_tool_index(head, tool)}
         res.update(self.materials.template_params(head, lane, tool, old))
+        if self.purge_length is not None and self.purge_length[0] == tool:
+            res['PURGE_LENGTH'] = self.purge_length[1]
         return res
+    def _u1_tool_index(self, head, tool):
+        """Snapmaker U1: tool index that the stock commands (for example
+        SM_PRINT_PREEXTRUDE_FILAMENT INDEX=) map to this toolhead, -1:
+        none.  Other printers: the T number."""
+        if tool is None:
+            return -1
+        ptc = self.printer.lookup_object('print_task_config', None)
+        try:
+            table = list(ptc.print_task_config['extruder_map_table'])
+        except Exception:
+            return tool
+        if 0 <= tool < len(table) and table[tool] == head.index:
+            return tool
+        for i, index in enumerate(table):
+            if index == head.index:
+                return i
+        return -1
     def _grip_distance(self, head, lane):
         return self.materials.value(lane, 'grip_distance',
                                     head.grip_distance)
@@ -1981,17 +2211,22 @@ class ParallelLanes(object):
     def set_sequence(self, seq):
         self.sequence = list(seq)
         self.seq_index = -1
+        self.plan_file = self._print_file()
+        self.saved_plan = None
         self._note_tools(self.sequence)
+        self.request_save()
     def _advance_sequence(self, tool):
         if not self.sequence:
             return
         nxt = self.seq_index + 1
         if nxt < len(self.sequence) and self.sequence[nxt] == tool:
             self.seq_index = nxt
+            self.request_save()
             return
         for i in range(max(self.seq_index, 0), len(self.sequence)):
             if self.sequence[i] == tool:
                 self.seq_index = i
+                self.request_save()
                 return
     def next_tools(self, count=None):
         if not self.sequence:
@@ -2087,7 +2322,15 @@ class ParallelLanes(object):
         return gcmd.get_int('T', minval=0)
     def cmd_PARALLEL_TOOL_CHANGE(self, gcmd):
         tool = self._get_tool(gcmd)
-        res = self.change_tool(tool, gcmd)
+        try:
+            res = self.change_tool(tool, gcmd)
+        except self.printer.command_error as e:
+            # Snapmaker U1: pause instead of cancel.  The print file goes on
+            # with this line after RESUME, so the change is tried again.
+            # Other Klipper versions stop the print.
+            if getattr(e, 'action', None) == 'cancel':
+                e.action = 'pause'
+            raise
         self.debug("T%d -> %s" % (tool, res))
     def cmd_PARALLEL_PREPARE(self, gcmd):
         tool = self._get_tool(gcmd)
@@ -2108,9 +2351,14 @@ class ParallelLanes(object):
             objs = [self.lookup_head(gcmd.get('HEAD'))]
         else:
             objs = list(self.lanes.values()) + list(self.heads.values())
+        error = gcmd.get_int('ERROR', 1)
         for obj in objs:
             if not self._wait_obj(obj, timeout):
-                raise gcmd.error("Timeout waiting for %s" % (obj.op.name,))
+                msg = "Timeout waiting for %s" % (obj.op.name,)
+                if error:
+                    raise gcmd.error(msg)
+                self.respond("parallel: %s" % (msg,))
+                return
     def cmd_PARALLEL_SET_SEQUENCE(self, gcmd):
         raw = gcmd.get('SEQ', '').replace(' ', '')
         try:
@@ -2220,7 +2468,9 @@ class ParallelLanes(object):
         # already run finish
         self.sequence = []
         self.seq_index = -1
+        self.saved_plan = None
         self.materials.clear()
+        self.request_save()
         if gcmd.get_int('PLAN', 0):
             return
         for obj in list(self.lanes.values()) + list(self.heads.values()):

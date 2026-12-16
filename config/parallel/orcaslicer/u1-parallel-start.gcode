@@ -47,7 +47,7 @@ G90
 DEFECT_DETECTION_DETECT_BED
 M104 T{initial_extruder} S{nozzle_temperature[initial_extruder]}
 M109 T{initial_extruder} S{nozzle_temperature[initial_extruder]}
-SM_PRINT_PREEXTRUDE_FILAMENT INDEX={initial_extruder}
+_PARALLEL_PRIME_FIRST INDEX={initial_extruder}
 M104 T{initial_extruder} S{nozzle_temperature[initial_extruder] - 90}
 
 ;===== first Z homing =====

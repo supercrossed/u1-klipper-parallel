@@ -148,7 +148,9 @@ class PostProcessTest(unittest.TestCase):
         self.assertEqual(
             [l for l in L if l.startswith('PARALLEL_TOOL_CHANGE')],
             ['PARALLEL_TOOL_CHANGE T=2', 'PARALLEL_TOOL_CHANGE T=2 ; again',
-             'PARALLEL_TOOL_CHANGE T=1', 'PARALLEL_TOOL_CHANGE T=0 ; x'])
+             'PARALLEL_TOOL_CHANGE T=1 PURGE_LENGTH=83.5',
+             'PARALLEL_TOOL_CHANGE T=0 SLICER_RETRACTION=0.8'
+             ' SLICER_FW_RETRACTION=0 ; x'])
         self.assertIn('T1 A0', L)
         self.assertIn('M104 T2 S140', L)
     def test_framework_tool_commands_are_kept(self):

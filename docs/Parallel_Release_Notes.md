@@ -47,6 +47,22 @@ Fixed, preload:
   use
 * `standby_temp` is only used if the print temperature is known
 
+* A failed tool change cancelled the print on the U1. Now it pauses, and
+  `RESUME` tries the change again
+* Print end: the nozzle no longer waits on the part for a running preload,
+  and a timeout there no longer turns the print into an error
+* The U1 heats only two nozzles at once: a preload never makes the printing
+  toolhead wait for its heat
+* `idle_unload: retract` shapes the tip before the pull
+  (`idle_unload_tip_moves`)
+* No print temperature known: the toolhead is heated to the load temperature,
+  not left cold
+* The first filament was purged twice at the print start if it was a new lane
+* The purge macros of the U1 left the acceleration at 10000
+* The U1's prime command got the T number, not the index of the toolhead
+* The plan of the print survives a power loss, and the U1 saves the toolhead
+  after every tool change
+
 Fixed, AFC and Happy Hare:
 
 * AFC: after a lane change on the same toolhead, the old lane motor was still
@@ -64,6 +80,8 @@ Fixed, slicer script:
   20 seconds
 * Works with Happy Hare's `[mmu_server]` in every order
 * `--force` is gone, it wrote every command twice
+* `--replace-t` keeps the parameters of a `T` line, for example
+  `PURGE_LENGTH=`
 
 New: `!name` inverts every sensor, also a `[parallel_sensor]`.
 

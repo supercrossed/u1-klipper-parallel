@@ -153,12 +153,15 @@ class FakeMcu(object):
         return eventtime
 
 class FakeHeater(object):
-    def __init__(self, reactor):
+    def __init__(self, reactor, name='extruder'):
         self.reactor = reactor
+        self.name = name
         self.target = 0.
         self.temp = 25.
         self.can_extrude = True
         self.last = reactor.monotonic()
+    def get_name(self):
+        return self.name
     def set_temp(self, t):
         self.target = t
     def get_temp(self, eventtime):
@@ -180,6 +183,72 @@ class FakeHeaters(object):
         for obj in self.printer.objects.values():
             if isinstance(obj, FakeExtruder):
                 obj.heater.set_temp(0.)
+
+class FakeU1Heaters(FakeHeaters):
+    """Snapmaker U1 heaters.py: only max_heating_extruders nozzles heat
+    at the same time, the others wait in pending_extruders.  Same rules as
+    PrinterHeaters.set_temperature() and _check_heater_queue()."""
+    DELTA = 2.0     # INACTIVE_EXTRUDER_TEMP_DELTA
+    def __init__(self, printer):
+        FakeHeaters.__init__(self, printer)
+        self.reactor = printer.reactor
+        self.max_heating_extruders = 2
+        self.active_heating_extruders = []
+        self.pending_extruders = []
+        self.heaters = {}
+        self.reactor.register_timer(self._check_heater_queue,
+                                    self.reactor.NOW)
+    def _heater(self, name):
+        return self.printer.objects[name].heater
+    def _check_heater_queue(self, eventtime):
+        active = []
+        for h in self.active_heating_extruders:
+            cur, target = self._heater(h).get_temp(eventtime)
+            if cur < target - self.DELTA:
+                active.append(h)
+        self.active_heating_extruders = active
+        while self.pending_extruders and \
+              len(self.active_heating_extruders) < self.max_heating_extruders:
+            name, temp = self.pending_extruders.pop(0)
+            self.active_heating_extruders.append(name)
+            self._heater(name).set_temp(temp)
+        return eventtime + 1.
+    def _remove_pending(self, name):
+        self.pending_extruders = [(n, t) for n, t in self.pending_extruders
+                                  if n != name]
+    def set_temperature(self, heater, temp, wait=False):
+        name = heater.get_name()
+        if temp > 0:
+            if name in self.active_heating_extruders:
+                heater.set_temp(temp)
+            elif len(self.active_heating_extruders) < \
+                    self.max_heating_extruders:
+                self.active_heating_extruders.append(name)
+                heater.set_temp(temp)
+            else:
+                cur = heater.get_temp(self.reactor.monotonic())[0]
+                if cur + self.DELTA >= temp:
+                    self._remove_pending(name)
+                    heater.set_temp(temp)
+                    return
+                for i, (n, t) in enumerate(self.pending_extruders):
+                    if n == name:
+                        self.pending_extruders[i] = (name, temp)
+                        break
+                else:
+                    self.pending_extruders.append((name, temp))
+                if wait:
+                    while (name, temp) in self.pending_extruders:
+                        self.reactor.pause(self.reactor.monotonic() + 0.2)
+        else:
+            if name in self.active_heating_extruders:
+                self.active_heating_extruders.remove(name)
+            self._remove_pending(name)
+            heater.set_temp(temp)
+    def turn_off_all_heaters(self, print_time=0.):
+        self.active_heating_extruders = []
+        self.pending_extruders = []
+        FakeHeaters.turn_off_all_heaters(self, print_time)
 
 class FakeStepper(object):
     """MCU_stepper stand-in: position follows the trapq it is attached to."""
@@ -216,7 +285,7 @@ class FakeExtruderStepper(object):
 class FakeExtruder(object):
     def __init__(self, reactor, name):
         self.name = name
-        self.heater = FakeHeater(reactor)
+        self.heater = FakeHeater(reactor, name)
         self.extruder_stepper = FakeExtruderStepper(FakeStepper(name))
         self.last_position = 0.
     def get_heater(self):

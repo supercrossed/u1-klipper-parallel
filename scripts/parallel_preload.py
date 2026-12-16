@@ -50,7 +50,7 @@ VERSION = "1.1"
 MARKER = "; processed by parallel_preload"
 # "T3", also with the parameters of AFC and Happy Hare ("T3 PURGE_LENGTH=50").
 # Not "T3 A0": that is the U1's command for a physical head.
-T_RE = re.compile(r"^\s*T(\d+)(?:\s+\w+=\S*)*\s*(;.*)?$")
+T_RE = re.compile(r"^\s*T(\d+)((?:\s+\w+=\S*)*)\s*(;.*)?$")
 # Happy Hare loads the first tool with a macro
 HH_SETUP_RE = re.compile(r"^\s*MMU_START_SETUP\b[^;]*?\bINITIAL_TOOL=(\d+)")
 HH_LOAD_RE = re.compile(r"^\s*MMU_START_LOAD_INITIAL_TOOL\b")
@@ -268,12 +268,17 @@ def material_command(tool, info, temp_key):
 ######################################################################
 
 class ToolChange(object):
-    def __init__(self, index, line_no, tool, time):
+    def __init__(self, index, line_no, tool, time, params=""):
         self.index = index
         self.line_no = line_no
         self.tool = tool
         self.time = time
+        self.params = params    # " PURGE_LENGTH=..." of the T line
         self.is_macro = False
+
+def tool_change_cmd(tool, params):
+    # Keeps the parameters, for example AFC's PURGE_LENGTH=
+    return "PARALLEL_TOOL_CHANGE T=%d%s" % (tool, params)
 
 def scan(path, accel, max_v, want_moves=True):
     est = Estimator(accel, max_v)
@@ -301,11 +306,14 @@ def scan(path, accel, max_v, want_moves=True):
             m = None if is_move else T_RE.match(line)
             if m:
                 tool = int(m.group(1))
+                params = " ".join(m.group(2).split())
+                params = " " + params if params else ""
                 if changes and changes[-1].tool == tool:
-                    repeats.append((n, tool))   # usual in start G-codes
+                    # usual in start G-codes
+                    repeats.append((n, tool, params))
                 else:
                     changes.append(ToolChange(len(changes), n, tool,
-                                              est.time))
+                                              est.time, params))
                 line_times.append(est.time)
                 if first_cmd_line is None:
                     first_cmd_line = n
@@ -363,7 +371,7 @@ def plan_insertions(scan_res, args, layout):
                            for x in args.spread_axis.split(',') if x)
     for i, c in enumerate(changes):
         if args.replace_t and not c.is_macro:
-            replace[c.line_no] = "PARALLEL_TOOL_CHANGE T=%d" % (c.tool,)
+            replace[c.line_no] = tool_change_cmd(c.tool, c.params)
         if args.mode != 'prepare':
             continue
         # Next distinct tools after this change
@@ -405,8 +413,8 @@ def plan_insertions(scan_res, args, layout):
                 line = lo
             before.setdefault(line, []).append(cmd)
     if args.replace_t:
-        for n, tool in scan_res['repeats']:
-            replace[n] = "PARALLEL_TOOL_CHANGE T=%d" % (tool,)
+        for n, tool, params in scan_res['repeats']:
+            replace[n] = tool_change_cmd(tool, params)
     # Spread lane staging as a virtual axis
     spread = {}
     if args.spread_axis:

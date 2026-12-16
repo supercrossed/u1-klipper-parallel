@@ -71,6 +71,7 @@ class MaterialPlanner(object):
         self.deferred = set()   # tools whose preload waits for its time
         self.preheated = {}     # head name -> (tool, expiry time)
         self.after_pause = set()    # heads that RESUME heats for nobody
+        self.warned = set()         # tools without a print temperature
         self.last_tick = None
         self.timer = self.reactor.register_timer(self._tick)
         gcode = self.printer.lookup_object('gcode')
@@ -176,6 +177,7 @@ class MaterialPlanner(object):
     def clear(self):
         self.eta.clear()
         self.deferred.clear()
+        self.warned.clear()
         for name in list(self.preheated):
             self._cool_down(name)
     def defer(self, tool, lane):
@@ -277,19 +279,31 @@ class MaterialPlanner(object):
     # Parameters for change_gcode, arrival_gcode, load_gcode, unload_gcode
     def template_params(self, head, lane, tool, old):
         name, temp = self.describe(lane, tool)
+        v = self.value
+        load_temp = v(lane, 'load_temp', head.idle_load_temp)
+        if not temp:
+            # Nothing would heat the toolhead: better the load temperature
+            temp = load_temp or v(lane, 'unload_temp', head.idle_unload_temp)
+            if tool is not None and tool not in self.warned:
+                self.warned.add(tool)
+                self.mgr.respond(
+                    "parallel: T%d (%s): no print temperature known, using"
+                    " %.0f. Set print_temp in [parallel_material %s] or send"
+                    " PARALLEL_SET_MATERIAL T=%d TEMP=..." % (
+                        tool, name or "no material", temp,
+                        name or "default", tool))
         unload_temp = self.describe(old or lane)[1]
         if old is not None and not head.needs_prime:
             o_name, o_temp = self.describe(old)
         else:
             # Empty, or the filament in it was never purged
             o_name, o_temp = head.residue
-        v = self.value
         return {
             'TOOL': tool, 'MATERIAL': name, 'TEMP': temp,
             'OLD_MATERIAL': o_name, 'OLD_TEMP': o_temp,
             # The rest of the old material has to melt as well
             'PURGE_TEMP': max(temp, o_temp),
-            'LOAD_TEMP': v(lane, 'load_temp', head.idle_load_temp) or temp,
+            'LOAD_TEMP': load_temp or temp,
             'UNLOAD_TEMP': v(old or lane, 'unload_temp',
                              head.idle_unload_temp) or unload_temp,
             'UNLOAD_DISTANCE': v(old or lane, 'unload_distance',
@@ -321,6 +335,9 @@ class MaterialPlanner(object):
             value = gcmd.get_float(param, None, minval=0., maxval=500.)
             if value is not None:
                 info[key] = value
+        self.warned.discard(tool)
+        # Part of the tool plan that survives a power loss
+        self.mgr.request_save()
     cmd_PARALLEL_TOOL_ETA_help = (
         "Tell when a tool is needed: T=<tool> ETA=<seconds>")
     def cmd_PARALLEL_TOOL_ETA(self, gcmd):

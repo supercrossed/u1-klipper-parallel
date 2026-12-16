@@ -69,7 +69,7 @@ section name, or one of these:
 | `verbose` | False | show every step in the console. The files in `config/parallel` set it to True. Start and end of a preload, cuts, waiting and errors are always shown |
 | `sync_framework` | True | tell AFC / Happy Hare which lane is loaded, if Klipper Parallel does the tool changes |
 | `sync_u1_tool_map` | True | U1: `M104 T5` heats the toolhead that prints T5 |
-| `state_file` | U1: a file in its config folder, others: not saved | file for the lane states, so they survive a restart. `none` = do not save |
+| `state_file` | U1: a file in its config folder, others: not saved | file for the lane states, so they survive a restart. `none` = do not save. It also keeps the plan of the print (tool changes, materials). After a restart or power loss the next `PARALLEL_TOOL_CHANGE` of the same file uses it again |
 
 **Parameters of the G-Code templates** (`change_gcode`, `arrival_gcode`,
 `leave_gcode`, `unload_gcode`, `load_gcode`): `params.TOOL`, `HEAD`,
@@ -98,6 +98,7 @@ NAME is usually the extruder section name.
 | `idle_unload_temp` | 220 | heat to this before a `retract` unload (0 = cold) |
 | `idle_unload_distance` | 60 | how far the extruder pulls the filament back (mm). It has to leave the gears. Lane on a U1 feeder: it has to leave the Y-merge |
 | `idle_unload_speed` | 15 | retract speed (mm/s) |
+| `idle_unload_tip_moves` | `-2:30, 1:10, -4:40` | `retract` only: shape the tip before the pull. A list of `mm:speed` (mm/s), negative = back. They count in `idle_unload_distance`. Empty = off |
 | `idle_load_temp` | 0 | heat to this before the grip (0 = no heating) |
 | `grip_distance` | 20 | lane + extruder combined push after the toolhead sensor |
 | `grip_speed` | 5 | grip speed (mm/s) |

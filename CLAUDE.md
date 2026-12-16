@@ -109,7 +109,14 @@ State that survives a restart (`parallel_lanes.json`): lane states,
 `head.needs_prime` (new filament, has to be purged), `head.needs_grip` (the
 filament is at the toolhead sensor, but the extruder gears do not have it yet),
 `head.cut`, `head.pulled` (how far an aborted unload got), `head.residue`,
-`lane.in_path` (between merge and toolhead). A lane is only ready if it is `loaded` **and** not `needs_grip`.
+`lane.in_path` (between merge and toolhead), and the plan (sequence, index,
+materials, print file). `change_tool` restores the plan when its sequence is
+empty and the file is the same (power loss). A lane is only ready if it is
+`loaded` **and** not `needs_grip`.
+
+A failed `PARALLEL_TOOL_CHANGE` gets `action='pause'` on the U1 (its
+`CommandError` is a `CodedException`): the U1 pauses and runs the line again
+after `RESUME`. Current Klipper stops the print.
 
 `idle_unload` per head: `retract` (hot, while parked), `cut` (cut before
 parking, then pulled cold), `none`. The cut is the macro
@@ -216,7 +223,7 @@ Which test for which change:
 | You changed | Run |
 |---|---|
 | engine, manual stepper, background stepper | `test_parallel.py`, `test_real_stepper.py`, `test_manual.py`, batch proof in **both** Klipper versions |
-| lanes, tool change, cutting | `test_lanes.py`, `test_compat.py` (`HappyHareParkedHeadTest` is the reference setup, `test_cube` the test print, `test_three_mmus` an MMU on three heads) |
+| lanes, tool change, cutting | `test_lanes.py`, `test_change.py` (errors, print end, U1 heater queue, tip shaping, plan after a restart), `test_compat.py` (`HappyHareParkedHeadTest` is the reference setup, `test_cube` the test print, `test_three_mmus` an MMU on three heads) |
 | AFC / Happy Hare code | `test_compat.py`, `run_happy_hare_test.py` |
 | materials, preheating | `test_material.py` |
 | slicer script | `test_postprocess.py` |
@@ -263,10 +270,19 @@ and waits return immediately). Use the simulation harness for those.
 * Power loss recovery (`virtual_sdcard.py`) reads `PRINT_START`,
   `SET_PURIFIER_MODE`, `G90`, `M83`, `T<n>` and others from the print file, not
   from macros. They have to stay in the slicer G-code. Recovery with
-  `PARALLEL_TOOL_CHANGE` is not tested.
+  `PARALLEL_TOOL_CHANGE` is not tested. It only knows `T<n>`, so
+  `change_tool` forces a snapshot after each change (`pl_next_save_line`).
+* The U1 heats only `max_heating_extruders` (2) nozzles at the same time, the
+  others wait in `pending_extruders`. Background heat waits in
+  `mgr.deferred_heat` so a slot stays free for the printing toolhead
+  (`_must_defer_heat`, `_make_heater_room`). `sim_harness.FakeU1Heaters` is the
+  stand-in.
 * Stock macros that move filament by themselves: `SM_PRINT_AUTO_FEED`,
   `SM_PRINT_FLOW_CALIBRATE`, `SM_PRINT_PREEXTRUDE_FILAMENT` (once per tool and
-  print, also called by `_PARALLEL_ARRIVAL`),
+  print, also called by `_PARALLEL_ARRIVAL` with `PREEXTRUDE_INDEX`, the index
+  that `extruder_map_table` maps to the toolhead, and by the print start
+  through `_PARALLEL_PRIME_FIRST`, which skips a filament the first change has
+  purged),
   `SM_PRINT_END_AUTO_UNLOAD_FILAMENT`. `PAUSE` cools every head to 40 °C,
   `RESUME` picks the head with `T<n> A0`.
 * Slicer G-Code has bare `T<n>` lines and `; Change Tool X -> Tool Y`
